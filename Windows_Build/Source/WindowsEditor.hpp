@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include <unordered_set>
 #include <array>
 #include <memory>
 #include <filesystem>
@@ -74,6 +75,7 @@ private:
         bool readOnly = false;
         std::vector<std::string> slots;
         std::vector<uint8_t> slotColors; // 0=not read, 1=default, 2..8=Synth1 colours
+        std::vector<int> slotOrder; // display position -> real slot number (never renumbers patches)
         std::wstring wideName; // for the natural sort
     };
     void constructLayout();
@@ -168,6 +170,10 @@ private:
     int bankRowOf(int bank) const;       // its row in the bank list, -1 = not listed
     void scrollBankIntoView(int bank);
     int bankBySource(const std::string& source) const; // -1 = none
+    void rebuildSlotOrder(Bank& bank);
+    int displaySlotAt(int bank,int displayIndex) const; // browser row -> actual slot
+    int slotDisplayPosition(int bank,int slot) const; // actual slot -> browser row
+    void scrollSlotIntoView(int bank,int slot);
     static constexpr int kFavouritesBank = -2;
     std::string bankKey(int bank) const;
     bool resolveFavourite(const winfav::Item& f,int& bank,int& slot) const;
@@ -208,7 +214,9 @@ private:
     void learnSelect(int id);
     int learnHit(float x, float y) const; // hotspot under a point, -1 = none
     void drawLearn(Gdiplus::Graphics& g);
-    void requestWidth(int width);
+    void requestWidth(int width,bool remember=true);
+    void rememberWidth(int width);
+    void saveDefaultWidth();
     void updateEditControl();
     void layoutChild();
     void tick();
@@ -320,9 +328,13 @@ private:
     bool resizeDragging_ = false;
     POINT resizeStartScreen_{};
     int resizeStartWidth_ = 0;
-    int requestedZoomWidth_ = -1; // accept/persist only editor-initiated resizes
+    bool rememberNextSize_ = false; // only a user-requested resize changes the instance
+    bool restoreZoomPending_ = false; // one deferred attempt after host attaches the editor
+    ULONGLONG restoreZoomUntil_ = 0; // tolerate a late opening size notification
+    int observedInstanceWidth_ = 0; // detect DAW state restoration while editor is open
     std::vector<Bank> banks_;
     std::vector<int> bankOrder_;
+    std::unordered_set<std::string> nameSortedBanks_; // per-bank, UI-only sort preference
     std::string libraryRoot_;
     std::vector<winfav::Item> favourites_;
     winfav::Lookup favouritesLookup_;

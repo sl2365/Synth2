@@ -3,6 +3,9 @@
 #include "OxoSynth2CIDs.h"
 #include "EditorCore/State.hpp"
 #include "EditorCore/Storage.hpp"
+#if defined(_WIN32)
+#include "Windows_Build/Source/WindowsZoomSettings.hpp"
+#endif
 #include "pluginterfaces/base/ibstream.h"
 #include "pluginterfaces/vst/ivstevents.h"
 #include "pluginterfaces/vst/ivstmessage.h"
@@ -22,6 +25,9 @@ OxoSynth2Processor::OxoSynth2Processor() {
     setControllerClass(kOxoSynth2ControllerUID);
     const s2::MidiLearnTable learned = storage::LoadMidiLearn();
     programChangeOn_ = storage::LoadProgramChange();
+#if defined(_WIN32)
+    editorWidth_ = winzoom::LoadDefaultWidth(storage::Root());
+#endif
     // A fresh instance plays the library's first patch (Synth1: program 001
     // of the first bank); a session's setState replaces it.
     s2::Sy1Patch patch;
@@ -89,6 +95,14 @@ tresult PLUGIN_API OxoSynth2Processor::notify(Vst::IMessage *message) {
         theme_ = size ? std::string(static_cast<const char *>(data), size) : std::string();
         return kResultOk;
     }
+#if defined(_WIN32)
+    if (message && strcmp(message->getMessageID(), "OxoEditorWidth") == 0) {
+        int64 width = 0;
+        if (message->getAttributes() && message->getAttributes()->getInt("width", width) == kResultOk &&
+            winzoom::ValidWidth(width)) editorWidth_ = int(width);
+        return kResultOk;
+    }
+#endif
     if (message && strcmp(message->getMessageID(), "OxoProgramBank") == 0) {
         const void *data = nullptr;
         uint32 size = 0;
@@ -130,6 +144,9 @@ tresult PLUGIN_API OxoSynth2Processor::getState(IBStream *state) {
     }
     for (int i = 0; i < s2::kParamCount; ++i) st.patch.values[i] = values_[i].load();
     st.volume = volume_.load();
+#if defined(_WIN32)
+    st.editorWidth = uint32_t(editorWidth_.load());
+#endif
     std::vector<uint8_t> blob = vst3::EncodeState(st);
     int32 written = 0;
     return state->write(blob.data(), int32(blob.size()), &written);
@@ -144,6 +161,9 @@ tresult PLUGIN_API OxoSynth2Processor::setState(IBStream *state) {
     vst3::PluginState st;
     if (!vst3::DecodeState(blob.data(), blob.size(), st)) return kResultFalse;
     volume_ = st.volume;
+#if defined(_WIN32)
+    editorWidth_ = winzoom::RestoredWidth(st.editorWidth, editorWidth_.load());
+#endif
     {
         std::lock_guard<std::mutex> lock(nameMutex_);
         name_ = st.patch.name;

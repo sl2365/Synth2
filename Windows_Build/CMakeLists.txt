@@ -124,4 +124,7 @@ set_target_properties(synth2_bench PROPERTIES COMPILE_OPTIONS "${OXO_BENCH_OPTIO
 
 add_executable(synth2_storage_tests Tests/StorageSelectionTests.cpp)
 target_compile_features(synth2_storage_tests PRIVATE cxx_std_20)
-target_include_directories(synth2_storage_tests PRIVATE "${OXO_ROOT}")
+# Zoom round-trip tests use the existing state/patch-library headers and zlib.
+target_compile_definitions(synth2_storage_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(synth2_storage_tests PRIVATE "${OXO_ROOT}" "${OXO_ZLIB}" "${CMAKE_CURRENT_BINARY_DIR}/zlib")
+target_link_libraries(synth2_storage_tests PRIVATE zlibstatic)

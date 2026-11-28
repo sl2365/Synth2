@@ -10,6 +10,7 @@
 #include "WindowsThemeEditor.hpp"
 #include "WindowsPrompt.hpp"
 #include "WindowsManualPaths.hpp"
+#include "WindowsPresetSlotOrder.hpp"
 #include <shellapi.h>
 #include <shlwapi.h>
 #include <shlobj.h>
@@ -39,8 +40,8 @@ using namespace Gdiplus;
 namespace oxo {
 namespace {
 constexpr float kDesignWidth = 770.f, kDesignHeight = 560.f;
-constexpr int kMinWidth = 578;  // 75% of the 770-pixel design width, rounded up
-constexpr int kMaxWidth = 2310; // 300% of the design width
+constexpr int kMinWidth = winzoom::kMinWidth;
+constexpr int kMaxWidth = winzoom::kMaxWidth;
 constexpr float kPi = 3.14159265358979323846f;
 constexpr int kPanel=themes::kPanel, kHeader=themes::kHeader, kHeaderText=themes::kHeaderText,
               kLabel=themes::kLabel, kKnob=themes::kKnobBody, kKnobHighlight=themes::kKnobGradient,
@@ -237,32 +238,6 @@ HCURSOR makeCopyCursor() {
     DeleteObject(mask);DeleteObject(color);
     return cursor;
 }
-// Bank list order (UI only: hook indices, slot numbers and host state are
-// untouched): digits compare as numbers ("Bank 2" < "Bank 10"), letters
-// case-insensitively.
-bool NaturalLess(const std::wstring& a, const std::wstring& b) {
-    size_t i=0,j=0;
-    while(i<a.size() && j<b.size()) {
-        if(a[i]>=L'0' && a[i]<=L'9' && b[j]>=L'0' && b[j]<=L'9') {
-            const size_t ai=i,bj=j;
-            while(i<a.size() && a[i]>=L'0' && a[i]<=L'9') ++i;
-            while(j<b.size() && b[j]>=L'0' && b[j]<=L'9') ++j;
-            size_t nzA=ai,nzB=bj;
-            while(nzA<i && a[nzA]==L'0') ++nzA;
-            while(nzB<j && b[nzB]==L'0') ++nzB;
-            const size_t la=i-nzA,lb=j-nzB;
-            if(la!=lb) return la<lb;
-            for(size_t k=0;k<la;k++) if(a[nzA+k]!=b[nzB+k]) return a[nzA+k]<b[nzB+k];
-            // Stable equal-value tie break: fewer leading zeroes first.
-            if(i-ai!=j-bj) return i-ai<j-bj;
-        } else {
-            const wchar_t ac=wchar_t(std::towlower(a[i])),bc=wchar_t(std::towlower(b[j]));
-            if(ac!=bc) return ac<bc;
-            ++i;++j;
-        }
-    }
-    return i==a.size() && j!=b.size();
-}
 } // namespace
 
 // Text is drawn as antialiased outlines in design-space coordinates: unlike
@@ -443,9 +418,10 @@ std::string WindowsEditor::toUtf8(const std::wstring& s) {
 
 WindowsEditor::WindowsEditor(OxoSynth2Controller* controller)
     : CPluginView(nullptr), controller_(controller) {
-    // Prefer last accepted user zoom in the active standard/portable data folder.
-    // Keep the original 700px (~91%) first-run default for compatibility.
-    const int savedWidth=winzoom::LoadWidth(storage::Root(),700,kMinWidth,kMaxWidth);
+    // The controller belongs to the instance and survives closing this view.
+    // The file is read only when the instance is created, not on every open.
+    const int savedWidth=controller_ ? controller_->EditorWidth() : winzoom::kDefaultWidth;
+    observedInstanceWidth_=savedWidth;
     rect=ViewRect(0,0,savedWidth,int(std::lround(savedWidth*560.0/770.0)));
     if(controller_) hooks_=controller_->MakeHooks();
     favouritesReadable_=winfav::Load(storage::Root(),favourites_);
@@ -491,12 +467,12 @@ tresult PLUGIN_API WindowsEditor::onSize(ViewRect* r) {
     if(!r) return kInvalidArgument;
     rect=*r;
     layoutChild();
-    // Only a zoom explicitly requested in this editor is stored. Some hosts
-    // send an initial onSize at their own default; do not overwrite the user's
-    // previous preference with that initial host notification.
-    if(!resizeDragging_ && requestedZoomWidth_==rect.getWidth()) {
-        requestedZoomWidth_=-1;
-        winzoom::SaveWidth(storage::Root(),rect.getWidth(),kMinWidth,kMaxWidth);
+    // Do not let a host's initial size negotiation replace the instance zoom.
+    // Record the actual accepted width (including a host-constrained width)
+    // only for an editor-initiated user resize, never for a restore request.
+    if(rememberNextSize_) {
+        rememberNextSize_=false;
+        rememberWidth(rect.getWidth());
     }
     return kResultTrue;
 }
@@ -511,6 +487,8 @@ void WindowsEditor::attachedToParent() {
                           reinterpret_cast<HWND>(systemWindow),nullptr,win::ModuleInstance(),this);
     if(!window_) {windowClass().Release();return;}
     for(size_t id=0;id<knownValues_.size();++id) knownValues_[id]=value(int(id));
+    restoreZoomPending_=true; // negotiate after attachment, not inside host onSize
+    restoreZoomUntil_=GetTickCount64()+500;
     SetTimer(window_,1,50,nullptr);
     // Critical: Json() and loadedProgram() call EnsureScanned(), which
     // scans all banks synchronously. Never call them before a background
@@ -523,6 +501,8 @@ void WindowsEditor::attachedToParent() {
     if(hooks_.startLibraryScan) hooks_.startLibraryScan(hooks_.ctx);
 }
 void WindowsEditor::removedFromParent() {
+    restoreZoomPending_=false;
+    rememberNextSize_=false;
     updateCheck_.Cancel(); // no answer for a closed editor, no thread left behind
     flash({});
     if(editName_) {DestroyWindow(editName_);editName_=nullptr;}
@@ -2199,9 +2179,12 @@ void WindowsEditor::refreshBanks() {
         banks_[size_t(selectedBank_)].source : std::string();
     libraryRoot_=std::move(libraryRoot);
     banks_=std::move(scanned);
-    for(auto& b:banks_) b.slotColors.assign(b.slots.size(),0); // lazy preset colour cache
+    for(auto& b:banks_) {
+        b.slotColors.assign(b.slots.size(),0); // lazy preset colour cache
+        b.wideName=toWide(b.name.c_str());
+        rebuildSlotOrder(b);
+    }
     favouritesLookup_.RebuildBanks(std::filesystem::path(libraryRoot_),banks_);
-    for(auto& b:banks_) b.wideName=toWide(b.name.c_str()); // once per refresh, not per painted row
     if(!previousSelection.empty()) {
         selectedBank_=bankBySource(previousSelection);
         if(selectedBank_<0) selectedSlot_=-1;
@@ -2212,7 +2195,7 @@ void WindowsEditor::refreshBanks() {
         // The read-only factory bank stays first.
         if(a==0 && banks_[size_t(a)].readOnly) return true;
         if(b==0 && banks_[size_t(b)].readOnly) return false;
-        return NaturalLess(banks_[size_t(a)].wideName,banks_[size_t(b)].wideName);
+        return winpreset::NaturalLess(banks_[size_t(a)].wideName,banks_[size_t(b)].wideName);
     });
     int loadedBank=-1,loadedSlot=-1;
     if(hooks_.loadedProgram) hooks_.loadedProgram(hooks_.ctx,&loadedBank,&loadedSlot);
@@ -2265,6 +2248,38 @@ void WindowsEditor::scrollBankIntoView(int bank) {
 int WindowsEditor::bankBySource(const std::string& source) const {
     for(size_t i=0;i<banks_.size();i++) if(banks_[i].source==source) return int(i);
     return -1;
+}
+void WindowsEditor::rebuildSlotOrder(Bank& bank) {
+    if(nameSortedBanks_.count(bank.source)==0) {
+        // Most banks use number order; don't convert thousands of preset
+        // names during an ordinary background library scan.
+        bank.slotOrder.resize(bank.slots.size());
+        std::iota(bank.slotOrder.begin(),bank.slotOrder.end(),0);
+        return;
+    }
+    std::vector<std::wstring> names;
+    names.reserve(bank.slots.size());
+    for(const auto& name:bank.slots) names.push_back(toWide(name.c_str()));
+    bank.slotOrder=winpreset::SlotOrder(names,true);
+}
+int WindowsEditor::displaySlotAt(int bank,int displayIndex) const {
+    if(bank<0 || bank>=int(banks_.size())) return displayIndex; // Favourites / write-new bank
+    return winpreset::SlotAt(banks_[size_t(bank)].slotOrder,displayIndex);
+}
+int WindowsEditor::slotDisplayPosition(int bank,int slot) const {
+    if(bank<0 || bank>=int(banks_.size())) return slot;
+    return winpreset::PositionOf(banks_[size_t(bank)].slotOrder,slot);
+}
+void WindowsEditor::scrollSlotIntoView(int bank,int slot) {
+    if(bank<0 || bank>=int(banks_.size())) return;
+    const int count=int(banks_[size_t(bank)].slots.size());
+    if(count<=0) return;
+    const int display=slotDisplayPosition(bank,slot);
+    if(display<0) return;
+    const int rows=std::max(1,(count+3)/4);
+    const int row=display%rows; // browser is column-major
+    if(row<slotScroll_) slotScroll_=row;
+    else if(row>=slotScroll_+20) slotScroll_=row-19;
 }
 // The library changed under us (a hook rescanned): take the new list.
 void WindowsEditor::adoptLibrary() {
@@ -2421,15 +2436,18 @@ int WindowsEditor::slotAt(float x,float y) const {
     if(row>=rows) return -1; // below a short grid, not the next column
     const int col=std::clamp(int((x-204)/138.5f),0,3);
     const int index=col*rows+row;
-    return index<count ? index : -1;
+    if(index>=count) return -1;
+    // A sorted display never changes the actual slot number used by hooks,
+    // Favourites, deleting, dragging, writing, or host preset state.
+    return !writing_ && selectedBank_>=0 ? displaySlotAt(selectedBank_,index) : index;
 }
 
-// Right click in the browser: a bank = Export / Show in Explorer / Delete;
-// a normal patch = Show in Explorer / Delete; a favourite = Go to bank.
+// Right click in the browser: a bank = Sort / Export / Show in Explorer / Delete;
+// a normal patch = Show in Explorer / Delete / Sort; a favourite = Go to bank.
 // Elsewhere in the browser: no menu.
 bool WindowsEditor::showLibraryMenu(float x,float y,int screenX,int screenY) {
     if(!browser_ || !kBrowserRect.Contains(x,y)) return false;
-    enum {kExport=1,kReveal,kDeleteBank,kDelete,kGoToBank};
+    enum {kExport=1,kReveal,kDeleteBank,kDelete,kGoToBank,kSortName,kSortNumber};
     // What the menu acts on, taken NOW: the menu and the message boxes are
     // modal loops in which the timer still runs, and a background scan
     // landing meanwhile renumbers the banks.
@@ -2443,6 +2461,12 @@ bool WindowsEditor::showLibraryMenu(float x,float y,int screenX,int screenY) {
         const Bank& b=banks_[size_t(row)];
         if(!(writing_ && b.readOnly)) {
             source=b.source;
+            if(!writing_) {
+                const bool byName=nameSortedBanks_.count(source)!=0;
+                AppendMenuW(menu,MF_STRING,byName?kSortNumber:kSortName,
+                            byName?L"Sort by Number":L"Sort by Name");
+                AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+            }
             AppendMenuW(menu,MF_STRING,kExport,L"Export bank...");
             AppendMenuW(menu,MF_STRING,kReveal,L"Show in Explorer");
             if(!b.readOnly) {
@@ -2461,8 +2485,15 @@ bool WindowsEditor::showLibraryMenu(float x,float y,int screenX,int screenY) {
                   s<int(banks_[size_t(b)].slots.size()) &&
                   !banks_[size_t(b)].slots[size_t(s)].empty() && hooks_.slotPath) {
             slotFile=hooks_.slotPath(hooks_.ctx,b,s);
+            source=banks_[size_t(b)].source;
             slotFavouriteBank=bankKey(b);slotFavouriteNumber=s;
             slotLabel=slotText(b,s);
+            if(!writing_) {
+                const bool byName=nameSortedBanks_.count(source)!=0;
+                AppendMenuW(menu,MF_STRING,byName?kSortNumber:kSortName,
+                            byName?L"Sort by Number":L"Sort by Name");
+                AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+            }
             AppendMenuW(menu,MF_STRING,kReveal,L"Show in Explorer");
             if(!banks_[size_t(b)].readOnly) {
                 AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
@@ -2476,6 +2507,23 @@ bool WindowsEditor::showLibraryMenu(float x,float y,int screenX,int screenY) {
     auto adopt=[this] {adoptLibrary();};
     auto bankNow=[&] {return this->bankNow(source);};
     switch(choice) {
+    case kSortName:
+    case kSortNumber: {
+        // Re-resolve the bank by its stable source after the native menu
+        // (a library rescan can change backend indices while it is open).
+        const int bank=bankNow();
+        if(bank<0) break;
+        if(choice==kSortName) nameSortedBanks_.insert(source);
+        else nameSortedBanks_.erase(source);
+        rebuildSlotOrder(banks_[size_t(bank)]);
+        if(selectedBank_!=bank) {
+            selectedBank_=bank;
+            selectedSlot_=-1;
+            slotScroll_=0;
+        } else if(selectedSlot_>=0) scrollSlotIntoView(bank,selectedSlot_);
+        scrollBankIntoView(bank);
+        break;
+    }
     case kGoToBank: {
         // The scan may finish while the context menu is open. Look up the
         // favourite's original bank by its stable key, never a stale index.
@@ -2493,9 +2541,7 @@ bool WindowsEditor::showLibraryMenu(float x,float y,int screenX,int screenY) {
         selectedSlot_=slot;
         scrollBankIntoView(bank);
         slotScroll_=0;
-        const int rows=std::max(1,(int(banks_[size_t(bank)].slots.size())+3)/4);
-        const int row=slot%rows; // browser is column-major
-        if(row>=20)slotScroll_=row-19;
+        scrollSlotIntoView(bank,slot);
         break;
     }
     case kReveal:
@@ -2804,26 +2850,28 @@ void WindowsEditor::drawBrowser(Graphics& g) {
         for(int col=0;col<columns;col++) {
             const int slotIndex=col*rows+br;
             if(slotIndex>=count)continue;
+            const int realSlot=(!writing_ && selectedBank_>=0) ?
+                displaySlotAt(selectedBank_,slotIndex) : slotIndex;
             const float x0=204.f+float(col)*138.5f;
             const float y0=65.f+float(rr)*20.f;
             std::string label;
             bool valid=false,favourited=false;
-            int actualBank=selectedBank_,actualSlot=slotIndex;
+            int actualBank=selectedBank_,actualSlot=realSlot;
             if(favouriteView) {
                 const auto& fav=favourites_[size_t(slotIndex)];
                 valid=resolveFavourite(fav,actualBank,actualSlot);
                 label=valid?banks_[size_t(actualBank)].slots[size_t(actualSlot)]:fav.name+" (missing)";
                 favourited=true;
             } else if(!newUserView) {
-                label=banks_[size_t(selectedBank_)].slots[size_t(slotIndex)];
+                label=banks_[size_t(selectedBank_)].slots[size_t(realSlot)];
                 valid=!label.empty();
-                favourited=valid && isFavourite(selectedBank_,slotIndex);
+                favourited=valid && isFavourite(selectedBank_,realSlot);
             }
-            const bool selected=slotIndex==selectedSlot_;
+            const bool selected=(favouriteView?slotIndex:realSlot)==selectedSlot_;
             const float width=136.f;
             fill(g,selected?selectionFill:browserBackground,x0,y0,width,18);
             wchar_t prefix[16];
-            std::swprintf(prefix,16,L"%03d:",slotIndex+1);
+            std::swprintf(prefix,16,L"%03d:",(favouriteView?slotIndex:realSlot)+1);
             text(g,prefix,x0+3,y0,35,18,10.2f,
                  presetTextColours_ && valid && favourited ? favouriteNumberInk :
                  selected && !presetTextColours_ ? selectedNumberInk : numberInk,false,false,true);
@@ -2833,7 +2881,7 @@ void WindowsEditor::drawBrowser(Graphics& g) {
                 presetInk(actualBank,actualSlot);
             text(g,toWide(label.c_str()),x0+39,y0,93.f,18,10.2f,
                  labelInk,false,false,true);
-            if(slotIndex==dropSlot_) roundedOutline(g,p[kDisplayText],x0+.75f,y0+.75f,width-1.5f,16.5f,2.f,1.5f); // move target
+            if(realSlot==dropSlot_) roundedOutline(g,p[kDisplayText],x0+.75f,y0+.75f,width-1.5f,16.5f,2.f,1.5f); // move target
         }
     }
     if(writing_ && selectedBank_>=0 && banks_[size_t(selectedBank_)].readOnly)
@@ -3001,11 +3049,44 @@ bool WindowsEditor::keyDown(UINT key) {
     const auto& slots=banks_[size_t(selectedBank_)].slots;
     int loadedBank=-1,loadedSlot=-1;
     if(knownRevision_>0 && hooks_.loadedProgram) hooks_.loadedProgram(hooks_.ctx,&loadedBank,&loadedSlot);
+    const bool byName=nameSortedBanks_.count(banks_[size_t(selectedBank_)].source)!=0;
     if(loadedBank!=selectedBank_ || loadedSlot<0) { // another bank shown: its first patch
-        const auto first=std::find_if(slots.begin(),slots.end(),[](const std::string& s){return !s.empty();});
-        if(first!=slots.end()) loadSlot(selectedBank_,int(first-slots.begin()));
+        if(byName) {
+            for(const int slot:banks_[size_t(selectedBank_)].slotOrder)
+                if(!slots[size_t(slot)].empty()) {loadSlot(selectedBank_,slot);break;}
+        } else {
+            const auto first=std::find_if(slots.begin(),slots.end(),[](const std::string& s){return !s.empty();});
+            if(first!=slots.end()) loadSlot(selectedBank_,int(first-slots.begin()));
+        }
         return true;
     }
+    if(byName) {
+        // While the bank is name-sorted, keyboard navigation follows the
+        // visible rows/columns but loads the real, unchanged preset slots.
+        const int count=int(slots.size()),rows=std::max(1,(count+3)/4);
+        const int position=slotDisplayPosition(selectedBank_,loadedSlot);
+        if(position<0) return true;
+        if(key==VK_UP || key==VK_DOWN) {
+            const int step=key==VK_DOWN?1:-1;
+            for(int at=position+step;at>=0 && at<count;at+=step) {
+                const int slot=displaySlotAt(selectedBank_,at);
+                if(!slots[size_t(slot)].empty()) {loadSlot(selectedBank_,slot);break;}
+            }
+        } else {
+            const int col=position/rows+(key==VK_RIGHT?1:-1);
+            if(col<0 || col*rows>=count) return true;
+            const int wanted=col*rows+position%rows;
+            int best=-1;
+            for(int at=col*rows;at<std::min((col+1)*rows,count);at++) {
+                const int slot=displaySlotAt(selectedBank_,at);
+                if(!slots[size_t(slot)].empty() &&
+                   (best<0 || std::abs(at-wanted)<std::abs(best-wanted))) best=at;
+            }
+            if(best>=0) loadSlot(selectedBank_,displaySlotAt(selectedBank_,best));
+        }
+        return true;
+    }
+    // Number order retains the original keyboard-navigation behaviour.
     if(key==VK_UP || key==VK_DOWN) {stepPatch(key==VK_DOWN?1:-1);return true;}
     const int count=int(slots.size()), rows=std::max(1,(count+3)/4);
     const int col=loadedSlot/rows+(key==VK_RIGHT?1:-1);
@@ -3047,8 +3128,7 @@ void WindowsEditor::loadSlot(int bank,int slot) {
     if(bank!=selectedBank_) slotScroll_=0;
     selectedBank_=bank;selectedSlot_=slot;
     scrollBankIntoView(bank);
-    const int rows=std::max(1,(int(banks_[size_t(bank)].slots.size())+3)/4), row=slot%rows;
-    if(row<slotScroll_) slotScroll_=row; else if(row>=slotScroll_+20) slotScroll_=row-19;
+    scrollSlotIntoView(bank,slot);
     repaint();
 }
 
@@ -3283,12 +3363,15 @@ void WindowsEditor::mouseDown(float x,float y,bool doubleClick) {
                 AppendMenuW(menu,MF_STRING|(current==levels[i]?MF_CHECKED:0),
                             UINT_PTR(3000+i),caption.c_str());
             }
+            AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+            AppendMenuW(menu,MF_STRING,3008,L"Set as Default");
             POINT pt{};GetCursorPos(&pt);
             const int chosen=int(TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY,
                                                pt.x,pt.y,0,window_,nullptr));
             DestroyMenu(menu);
             if(chosen>=3000 && chosen<3008)
                 requestWidth(int(std::lround(kDesignWidth*levels[chosen-3000]/100.f)));
+            else if(chosen==3008) saveDefaultWidth();
         }
         return;
     }
@@ -3296,6 +3379,7 @@ void WindowsEditor::mouseDown(float x,float y,bool doubleClick) {
         if(!plugFrame)return;
         GetCursorPos(&resizeStartScreen_);
         resizeStartWidth_=rect.getWidth();
+        restoreZoomPending_=false;
         resizeDragging_=true;
         SetCapture(window_);
         return;
@@ -3425,9 +3509,8 @@ void WindowsEditor::mouseUp() {
     if(press_.active) {dragEnd(true);return;}
     if(resizeDragging_) {
         resizeDragging_=false;
-        requestedZoomWidth_=-1;
-        // Save just once on mouse-up rather than writing on every drag frame.
-        winzoom::SaveWidth(storage::Root(),rect.getWidth(),kMinWidth,kMaxWidth);
+        // Accepted drag sizes are already retained in the instance by onSize.
+        // Leave a pending asynchronous resize acknowledgement eligible.
         if(GetCapture()==window_)ReleaseCapture();
         return;
     }
@@ -3619,14 +3702,31 @@ void WindowsEditor::showThemeMenu(int x,int y) {
     if(pickTheme(choice,picks)) return;
     if(choice>=120&&choice<=126) requestWidth(int(std::lround(kDesignWidth*levels[choice-120]/100.f)));
 }
-void WindowsEditor::requestWidth(int width) {
+void WindowsEditor::rememberWidth(int width) {
+    if(!controller_ || !winzoom::ValidWidth(width)) return;
+    observedInstanceWidth_=width;
+    controller_->SetEditorWidth(width);
+}
+void WindowsEditor::saveDefaultWidth() {
+    // Store the displayed size for FUTURE instances only. Ordinary resize
+    // requests never write settings.json; do not change other instances.
+    if(!winzoom::SaveDefaultWidth(storage::Root(),rect.getWidth()))
+        MessageBoxW(window_,L"Unable to save the default zoom size.",L"Synth2",MB_ICONWARNING);
+}
+void WindowsEditor::requestWidth(int width,bool remember) {
+    if(remember) restoreZoomPending_=false;
     if(!plugFrame)return;
     width=std::clamp(width,kMinWidth,kMaxWidth);
+    if(width==rect.getWidth()) {
+        rememberNextSize_=false;
+        if(remember) rememberWidth(width);
+        return;
+    }
     ViewRect r(0,0,width,0);
     checkSizeConstraint(&r);
-    requestedZoomWidth_=r.getWidth();
+    rememberNextSize_=remember;
     if(plugFrame->resizeView(this,&r)!=kResultOk)
-        requestedZoomWidth_=-1;
+        rememberNextSize_=false;
 }
 // Open the local PDF only. Search relative to our loaded VST3 (never the
 // DAW EXE), then in the independent Synth2_Data user locations.
@@ -3873,6 +3973,25 @@ void WindowsEditor::showParameterMenu(int id,int x,int y) {
     if(selected>=2000&&selected<2000+int(values.size()))setValueOnce(id,values[size_t(selected-2000)]);
 }
 void WindowsEditor::tick() {
+    // A host can supply its own opening rectangle. Ask for the stored width
+    // once after attaching (or when a DAW state is restored into an open view).
+    // Never fight a host that rejects/constrains the requested size.
+    if(controller_) {
+        const int width=controller_->EditorWidth();
+        if(width!=observedInstanceWidth_) {
+            observedInstanceWidth_=width;
+            restoreZoomPending_=true;
+            restoreZoomUntil_=GetTickCount64()+500;
+        }
+        if(restoreZoomPending_ && plugFrame && !resizeDragging_) {
+            if(width!=rect.getWidth()) {
+                restoreZoomPending_=false;
+                requestWidth(width,false);
+            } else if(GetTickCount64()>=restoreZoomUntil_) {
+                restoreZoomPending_=false;
+            }
+        }
+    }
     sharedThemes().flush(false);
     if(flashUntil_ && GetTickCount64()>=flashUntil_) flash({});
     bool dirty=false;

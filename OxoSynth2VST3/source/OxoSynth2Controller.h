@@ -52,6 +52,11 @@ public:
     bool ProgramChangeOn() override { return programChangeOn_; }
     void SetProgramChangeOn(bool on) override;
 
+#if defined(_WIN32)
+    int EditorWidth() const { return editorWidth_; }
+    void SetEditorWidth(int width); // accepted user resize, not host opening negotiation
+#endif
+
     OBJ_METHODS(OxoSynth2Controller, EditControllerEx1)
     DEFINE_INTERFACES
     DEF_INTERFACE(Steinberg::Vst::IMidiMapping)
@@ -59,6 +64,9 @@ public:
     REFCOUNT_METHODS(EditControllerEx1)
 
 private:
+#if defined(_WIN32)
+    int editorWidth_ = 700; // controller survives closing and recreating its view
+#endif
     s2::MidiLearnTable learnCc_{};
     bool programChangeOn_ = false; // menu > Program change (per-user preference)
 };

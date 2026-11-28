@@ -1,17 +1,25 @@
 #pragma once
 
-// Windows editor zoom preference: key "windowsEditorWidth" of the per-user
-// settings.json (EditorCore/Settings.hpp).
+// Global DEFAULT editor width only: existing windowsEditorWidth setting.
+// Current width belongs to the individual VST3 instance, never to this file.
 
 #include "EditorCore/Settings.hpp"
 
 #include <charconv>
+#include <cstdint>
 #include <string>
 #include <string_view>
 
 namespace oxo::winzoom {
 namespace fs = std::filesystem;
 constexpr std::string_view kKey = "windowsEditorWidth";
+inline constexpr int kDefaultWidth = 700;
+inline constexpr int kMinWidth = 578;  // 75% of the 770-pixel design width
+inline constexpr int kMaxWidth = 2310; // 300%
+inline constexpr bool ValidWidth(int64_t width) { return width >= kMinWidth && width <= kMaxWidth; }
+inline constexpr int RestoredWidth(uint32_t saved, int current) {
+    return ValidWidth(saved) ? int(saved) : current; // old state has no width
+}
 
 inline int LoadWidth(const fs::path& root, int fallback, int minimum, int maximum) {
     const std::optional<std::string> token = settings::Load(root, kKey);
@@ -27,5 +35,11 @@ inline int LoadWidth(const fs::path& root, int fallback, int minimum, int maximu
 inline bool SaveWidth(const fs::path& root, int width, int minimum, int maximum) {
     if (width < minimum || width > maximum) return false;
     return settings::Save(root, kKey, std::to_string(width));
+}
+inline int LoadDefaultWidth(const fs::path& root) {
+    return LoadWidth(root, kDefaultWidth, kMinWidth, kMaxWidth);
+}
+inline bool SaveDefaultWidth(const fs::path& root, int width) {
+    return SaveWidth(root, width, kMinWidth, kMaxWidth);
 }
 } // namespace oxo::winzoom

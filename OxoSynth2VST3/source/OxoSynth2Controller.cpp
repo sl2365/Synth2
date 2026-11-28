@@ -16,6 +16,7 @@
 #include "OxoSynth2EditorView.h"
 #elif SMTG_OS_WINDOWS
 #include "WindowsEditor.hpp"
+#include "WindowsZoomSettings.hpp"
 #endif
 
 #include <cmath>
@@ -112,6 +113,9 @@ tresult PLUGIN_API OxoSynth2Controller::initialize(FUnknown *context) {
     addUnit(new Vst::Unit(unit));
     learnCc_ = storage::LoadMidiLearn();
     programChangeOn_ = storage::LoadProgramChange(); // the processor reads it too
+#if defined(_WIN32)
+    editorWidth_ = winzoom::LoadDefaultWidth(storage::Root());
+#endif
     ConfigureLibrary(storage::LibraryRoot(), storage::FactoryRoot(), OXO_BUILD_NUMBER);
     // A fresh instance starts on the library's first patch, like the
     // processor (hosts usually sync us with its state right after anyway).
@@ -136,6 +140,9 @@ tresult PLUGIN_API OxoSynth2Controller::setComponentState(IBStream *state) {
     for (int i = 0; i < s2::kParamCount; ++i) setParamNormalized(Vst::ParamID(i), s2::ToNormalized(i, patch.values[i]));
     setParamNormalized(Vst::ParamID(s2::kVolumeParamId), s2::ToNormalized(s2::kVolumeParamId, st.volume));
     RestoredTheme(st.theme);
+#if defined(_WIN32)
+    editorWidth_ = winzoom::RestoredWidth(st.editorWidth, editorWidth_);
+#endif
     RestoredPatch(patch.name, patch.color, st.program);
     return kResultOk;
 }
@@ -278,6 +285,22 @@ void OxoSynth2Controller::ThemeChanged(const std::string &theme) {
         message->release();
     }
 }
+
+#if defined(_WIN32)
+void OxoSynth2Controller::SetEditorWidth(int width) {
+    if (!winzoom::ValidWidth(width) || width == editorWidth_) return;
+    editorWidth_ = width;
+    if (Vst::IMessage *message = allocateMessage()) {
+        message->setMessageID("OxoEditorWidth");
+        if (Vst::IAttributeList *attributes = message->getAttributes()) {
+            attributes->setInt("width", width);
+            sendMessage(message);
+        }
+        message->release();
+    }
+    setDirty(true); // ask hosts that support IComponentHandler2 to save the new state
+}
+#endif
 
 void OxoSynth2Controller::SetMidiCC(int id, int32_t cc) {
     if (!s2::IsLearnable(id) || cc < 0 || cc > 127 || learnCc_[size_t(id)] == cc) return;
