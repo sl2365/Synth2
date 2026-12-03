@@ -35,6 +35,20 @@ project(Synth2WindowsVST3 VERSION "${MARKETING_VERSION}" LANGUAGES C CXX)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Windows x64 MSVC is required. Run build_windows.bat on Windows.")
 endif()
+# Embed standard Windows PE file/product version metadata for Explorer and SPS Builder.
+enable_language(RC)
+set(OXO_WINDOWS_VERSION_TUPLE "")
+foreach(OXO_PART MAJOR MINOR PATCH TWEAK)
+    set(OXO_VALUE "${PROJECT_VERSION_${OXO_PART}}")
+    if(OXO_VALUE STREQUAL "")
+        set(OXO_VALUE 0)
+    endif()
+    if(OXO_VALUE GREATER 65535)
+        message(FATAL_ERROR "Windows version component exceeds 65535: ${OXO_VALUE}")
+    endif()
+    list(APPEND OXO_WINDOWS_VERSION_TUPLE "${OXO_VALUE}")
+endforeach()
+list(JOIN OXO_WINDOWS_VERSION_TUPLE "," OXO_WINDOWS_VERSION_TUPLE)
 set(OXO_MARKETING_VERSION "${MARKETING_VERSION}")
 set(OXO_BUILD_NUMBER "${CURRENT_PROJECT_VERSION}")
 # Visible plug-in name is "Synth2 (sl23)"; bundle/output folder is Synth2.vst3.
@@ -51,6 +65,8 @@ set(OXO_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
 file(MAKE_DIRECTORY "${OXO_GENERATED_DIR}")
 configure_file("${OXO_ROOT}/OxoSynth2VST3/source/OxoSynth2Identity.h.in"
     "${OXO_GENERATED_DIR}/OxoSynth2Identity.h" @ONLY)
+configure_file("${CMAKE_CURRENT_LIST_DIR}/Source/WindowsVersion.rc.in"
+    "${OXO_GENERATED_DIR}/WindowsVersion.rc" @ONLY)
 
 # Avoid all SDK link installation/symlink attempts (no Admin/Developer Mode).
 set(SMTG_CREATE_PLUGIN_LINK OFF CACHE BOOL "" FORCE)
@@ -86,6 +102,7 @@ smtg_add_vst3plugin(OxoSynth2VST3
         "${OXO_ROOT}/EditorCore/Storage.hpp"
         "${OXO_ROOT}/EditorCore/SynthEditorCore.hpp"
 )
+target_sources(OxoSynth2VST3 PRIVATE "${OXO_GENERATED_DIR}/WindowsVersion.rc")
 target_compile_features(OxoSynth2VST3 PRIVATE cxx_std_20)
 target_compile_definitions(OxoSynth2VST3 PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _USE_MATH_DEFINES)
 target_compile_options(OxoSynth2VST3 PRIVATE /EHsc /fp:precise /utf-8)
