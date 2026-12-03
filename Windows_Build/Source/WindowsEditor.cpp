@@ -452,6 +452,9 @@ WindowsEditor::WindowsEditor(OxoSynth2Controller* controller)
     const auto restored=hooks_.themeText ? themes::FromStateText(hooks_.themeText(hooks_.ctx)) : std::nullopt;
     theme_=restored ? *restored : sharedThemes().startPalette();
     voiceGrid_=winvoice::Load(storage::Root(),theme_);
+    if(controller_ && controller_->ThemeResetBaseline())
+        themeResetBaseline_=*controller_->ThemeResetBaseline();
+    else captureThemeResetBaseline();
     if(const auto it=sharedThemes().store.CurrentExtras().find("presetTextColours");
        it!=sharedThemes().store.CurrentExtras().end())
         presetTextColours_=(it->second!="false");
@@ -1542,6 +1545,10 @@ void WindowsEditor::constructLayout() {
     addControl({Kind::Radio,14,5,fx+172.f,fy+128.f,44.f,12.f,L"Notch",0});
 }
 
+void WindowsEditor::captureThemeResetBaseline() {
+    themeResetBaseline_={theme_,voiceGrid_};
+    if(controller_)controller_->SetThemeResetBaseline(themeResetBaseline_);
+}
 // SynthModel.applyTheme / setThemeColor: this instance wears it (session),
 // and it becomes the palette the next new instance starts with.
 void WindowsEditor::setTheme(const themes::Palette& palette,bool fromThemeEditor,const std::string& themeFile) {
@@ -1554,6 +1561,7 @@ void WindowsEditor::setTheme(const themes::Palette& palette,bool fromThemeEditor
     }
     activeThemeFile_=fromThemeEditor ? std::string{} : themeFile;
     theme_=palette;
+    if(!fromThemeEditor)captureThemeResetBaseline();
     for(size_t i=0;i<colors_.size();++i) colors_[i]=rgb(int(theme_[i]));
     if(hooks_.setThemeText) hooks_.setThemeText(hooks_.ctx,themes::StateText(theme_).c_str());
     sharedThemes().remember(theme_,&voiceGrid_);
@@ -1597,10 +1605,14 @@ void WindowsEditor::syncTheme() {
         if(hooks_.setThemeText) hooks_.setThemeText(hooks_.ctx,themes::StateText(theme_).c_str());
         return;
     }
-    if(*restored==theme_) return;
+    if(*restored==theme_) {
+        if(controller_ && !controller_->ThemeResetBaseline())captureThemeResetBaseline();
+        return;
+    }
     theme_=*restored;
     activeThemeFile_.clear();
     voiceGrid_=winvoice::Load(storage::Root(),theme_);
+    captureThemeResetBaseline();
     for(size_t i=0;i<colors_.size();++i) colors_[i]=rgb(int(theme_[i]));
     if(themeEditor_) themeEditor_->Refresh();
     staticDirty_=true;
@@ -3765,7 +3777,8 @@ void WindowsEditor::showThemeEditor() {
                                 [this](bool enabled){setPresetTextColours(enabled);},
                                 []{return sharedThemes().userThemes();},
                                 []{return storage::Root()/"Themes";},
-                                [this]{sharedThemes().remember(theme_,&voiceGrid_);return sharedThemes().store.Write();}});
+                                [this]{sharedThemes().remember(theme_,&voiceGrid_);return sharedThemes().store.Write();},
+                                [this]{return themeResetBaseline_;}});
 }
 void WindowsEditor::showThemeMenu(int x,int y) {
     HMENU m=CreatePopupMenu();

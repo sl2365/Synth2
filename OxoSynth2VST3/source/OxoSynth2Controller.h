@@ -6,6 +6,10 @@
 #include "public.sdk/source/vst/vsteditcontroller.h"
 
 #include <string>
+#if defined(_WIN32)
+#include "WindowsThemeReset.hpp"
+#include <optional>
+#endif
 
 namespace oxo {
 
@@ -55,6 +59,8 @@ public:
 #if defined(_WIN32)
     int EditorWidth() const { return editorWidth_; }
     void SetEditorWidth(int width); // accepted user resize, not host opening negotiation
+    const std::optional<wintheme::ResetSnapshot>& ThemeResetBaseline() const { return themeResetBaseline_; }
+    void SetThemeResetBaseline(const wintheme::ResetSnapshot& snapshot) { themeResetBaseline_=snapshot; }
 #endif
 
     OBJ_METHODS(OxoSynth2Controller, EditControllerEx1)
@@ -66,6 +72,7 @@ public:
 private:
 #if defined(_WIN32)
     int editorWidth_ = 700; // controller survives closing and recreating its view
+    std::optional<wintheme::ResetSnapshot> themeResetBaseline_;
 #endif
     s2::MidiLearnTable learnCc_{};
     bool programChangeOn_ = false; // menu > Program change (per-user preference)

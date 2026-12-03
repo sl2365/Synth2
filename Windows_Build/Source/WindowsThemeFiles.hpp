@@ -91,6 +91,23 @@ inline bool ResolveKey(const fs::path& root,const std::string& key,fs::path& fol
         start=slash+1;
     }
 }
+// Convert an absolute path chosen in the native Save dialog to a theme key.
+// Canonicalise the existing parent directory to prevent writes outside Themes,
+// including through directory links. Never silently rename the chosen leaf.
+inline std::string KeyForSavePath(const fs::path& root,const fs::path& selected) {
+    if(!selected.is_absolute() || !winthemepaths::JsonExtension(selected))return {};
+    std::error_code ec;
+    const auto base=fs::canonical(root,ec);if(ec)return {};
+    const auto parent=fs::canonical(selected.parent_path(),ec);if(ec)return {};
+    const auto relative=parent.lexically_relative(base);
+    if(relative.empty() || relative.is_absolute())return {};
+    for(const auto& part:relative)if(part=="..")return {};
+    const auto stem=selected.stem();
+    const auto key=winthemepaths::Utf8(relative=="."?stem:relative/stem);
+    if(key.empty() || SafeKey(key)!=key)return {};
+    fs::path folder;std::string leaf;
+    return ResolveKey(base,key,folder,leaf)?key:std::string{};
+}
 // Preserve independent user files, even when their palette/name matches a
 // factory theme. List nested files under their full relative keys.
 inline std::vector<Entry> List(const fs::path &root) {

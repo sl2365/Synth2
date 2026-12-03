@@ -1,6 +1,7 @@
 // Standalone portable regression test: no DAW or Win32 GUI needed.
 #include "Windows_Build/Source/WindowsPresetColours.hpp"
 #include "Windows_Build/Source/WindowsThemeFiles.hpp"
+#include "Windows_Build/Source/WindowsThemeReset.hpp"
 #include <iostream>
 #include <cstdlib>
 #include <chrono>
@@ -42,6 +43,9 @@ int main(){
     fs::create_directories(root/"My Themes");
     fs::create_directories(root/"Factory");
     fs::create_directories(root/"Empty");
+    check(KeyForSavePath(root,root/"New Theme.json")=="New Theme" && KeyForSavePath(root,root/"Artvera/Dark/New Theme.JSON")=="Artvera/Dark/New Theme","native Save path converts to exact root or nested theme key");
+    check(KeyForSavePath(root,dir/"Outside.json").empty() && KeyForSavePath(root,root/"../Outside.json").empty() && KeyForSavePath(root,root/"Missing/New.json").empty(),"native Save rejects outside or missing folder");
+    check(KeyForSavePath(root,root/"Wrong.txt").empty() && KeyForSavePath(root,root/"CON.json").empty() && KeyForSavePath(root,root/" Blue.json").empty() && KeyForSavePath(root,fs::path("Blue.json")).empty(),"native Save rejects invalid extension, reserved name, silent rename or relative path");
     auto alternate=extras;alternate[winvoice::PresetName]=0xABC123;
     auto distinct=themes::Synth2();distinct[themes::kPanel]=0x123456;
     check(Save(root,"Blue",themes::Synth2(),extras) && Save(root,"Artvera/Blue",themes::Synth2(),alternate) && Save(root,"Artvera/Dark/Blue",distinct,alternate) && Save(root,"My Themes/Blue",themes::Synth2(),extras) && Save(root,"Factory/Synth2",themes::Synth2(),extras),"save duplicate leaf names in independent folders");
@@ -68,8 +72,33 @@ int main(){
     check(Save(dir/"Outside","Hidden",distinct,extras),"external test file");
     fs::create_directory_symlink(dir/"Outside",root/"Link");
     fs::create_symlink(dir/"Outside/Hidden.json",root/"Linked.json");
+    check(KeyForSavePath(root,root/"Link/New.json").empty(),"native Save rejects link outside Themes");
     check(List(root).size()==4 && !Save(root,"Link/Hidden",distinct,extras) && !Archive(root,"Linked"),"directory and file links are neither listed nor modified");
 #endif
+    // Reset snapshots capture the complete loaded/saved theme, not the factory default.
+    const auto loaded=themes::Factory().back().palette; // Synth1
+    auto savedExtras=winvoice::Default(loaded);
+    savedExtras[winvoice::PresetName]=0x13579B;
+    savedExtras[winvoice::PopupBorder]=0x2468AC;
+    wintheme::ResetSnapshot baseline{loaded,savedExtras};
+    auto live=loaded;auto liveExtras=savedExtras;
+    live[themes::kPanel]=0x123456;live[themes::kLabel]=0xABCDEF;
+    liveExtras[winvoice::PresetName]=0x654321;liveExtras[winvoice::PopupBorder]=0x987654;
+    live[themes::kPanel]=baseline.Colour(themes::kPanel);
+    check(live[themes::kPanel]==loaded[themes::kPanel] && live[themes::kPanel]!=themes::Synth2()[themes::kPanel] && live[themes::kLabel]==0xABCDEF,"reset standard slot to loaded Synth1 without touching another edit");
+    liveExtras[winvoice::PresetName]=baseline.Colour(themes::kSlotCount+int(winvoice::PresetName));
+    check(liveExtras[winvoice::PresetName]==0x13579B && liveExtras[winvoice::PopupBorder]==0x987654,"reset custom extra slot without touching another edit");
+    bool allSlots=true;
+    for(int i=0;i<themes::kSlotCount;++i)allSlots&=baseline.Colour(i)==loaded[size_t(i)];
+    for(int i=0;i<winvoice::ExtraCount;++i)allSlots&=baseline.Colour(themes::kSlotCount+i)==savedExtras[size_t(i)];
+    check(allSlots,"all standard and extra reset slots map correctly");
+    live=baseline.standard;liveExtras=baseline.extra;
+    check(live==loaded && liveExtras==savedExtras,"reset all restores both palettes");
+    live[themes::kPanel]=0x224466;liveExtras[winvoice::PresetName]=0x112233;
+    check(Save(root,"ResetTest",live,liveExtras),"save a new reset baseline");
+    baseline={live,VoiceForFile(root,"ResetTest",live)};
+    live[themes::kPanel]=0xFFFFFF;liveExtras[winvoice::PresetName]=0;
+    check(baseline.Colour(themes::kPanel)==0x224466 && baseline.Colour(themes::kSlotCount+int(winvoice::PresetName))==0x112233,"new saved palette becomes independent reset target");
     std::filesystem::remove_all(dir);
     std::cout<<count<<" checks passed\n";
 }

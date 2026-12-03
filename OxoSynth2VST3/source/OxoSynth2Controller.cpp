@@ -142,6 +142,8 @@ tresult PLUGIN_API OxoSynth2Controller::setComponentState(IBStream *state) {
     RestoredTheme(st.theme);
 #if defined(_WIN32)
     editorWidth_ = winzoom::RestoredWidth(st.editorWidth, editorWidth_);
+    // A restored DAW state supplies a new starting palette, not the old view's undo target.
+    themeResetBaseline_.reset();
 #endif
     RestoredPatch(patch.name, patch.color, st.program);
     return kResultOk;

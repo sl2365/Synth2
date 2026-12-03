@@ -4,12 +4,14 @@
 #include "EditorCore/Themes.hpp"
 #include "WindowsVoiceGrid.hpp"
 #include "WindowsThemeFiles.hpp"
+#include "WindowsThemeReset.hpp"
 #include "WindowsPresetColours.hpp"
 #include "WindowsModule.hpp"
 #include "WindowsPrompt.hpp"
 #include "EditorCore/Trash.hpp"
 #include <windows.h>
 #include <windowsx.h>
+#include <commdlg.h>
 #include <array>
 #include <algorithm>
 #include <cmath>
@@ -33,6 +35,7 @@ public:
         std::function<std::vector<winthemefiles::Entry>()> userThemes;
         std::function<std::filesystem::path()> themeFolder;
         std::function<bool()> saveDefault;
+        std::function<wintheme::ResetSnapshot()> resetBaseline;
     };
     ThemeEditorWindow()=default;
     ThemeEditorWindow(const ThemeEditorWindow&)=delete;
@@ -240,15 +243,60 @@ private:
         RECT r{};GetWindowRect(GetDlgItem(hwnd_,kLoad),&r);const int choice=int(TrackPopupMenu(m,TPM_RETURNCMD|TPM_NONOTIFY,r.left,r.bottom,0,hwnd_,nullptr));DestroyMenu(m);
         if(choice>0&&choice<=int(entries.size())){const auto& e=entries[size_t(choice-1)];host_.apply(e.palette,size_t(choice-1)>=factory?e.name:std::string{});associated_=host_.activeFile();Populate();}
     }
+    void SaveTo(const std::string& key,bool requireExisting){
+        bool ambiguous=false;
+        const auto existing=winthemefiles::ExistingFile(host_.themeFolder(),key,ambiguous);
+        if(ambiguous || (requireExisting && existing.empty())){
+            MessageBoxW(hwnd_,L"The selected theme or folder is no longer available, or its name is ambiguous.",L"Themes",MB_OK|MB_ICONWARNING);return;
+        }
+        if(!existing.empty()){
+            const auto question=L"Replace the theme '"+Wide(key)+L"'? A backup will be retained.";
+            if(MessageBoxW(hwnd_,question.c_str(),L"Save theme",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDYES)return;
+        }
+        if(!winthemefiles::Save(host_.themeFolder(),key,host_.theme(),host_.voice())){
+            MessageBoxW(hwnd_,L"Unable to save theme.",L"Themes",MB_OK|MB_ICONWARNING);return;
+        }
+        host_.apply(host_.theme(),key);associated_=key;Populate();
+    }
+    void NewTheme(){
+        const auto root=host_.themeFolder();
+        std::error_code ec;std::filesystem::create_directories(root,ec);
+        if(ec){MessageBoxW(hwnd_,L"Unable to open the Themes folder.",L"Themes",MB_OK|MB_ICONWARNING);return;}
+        const auto initial=std::filesystem::absolute(root,ec).wstring();
+        if(ec){MessageBoxW(hwnd_,L"Unable to open the Themes folder.",L"Themes",MB_OK|MB_ICONWARNING);return;}
+        wchar_t filename[4096]={};
+        OPENFILENAMEW dialog{};
+        dialog.lStructSize=sizeof(dialog);dialog.hwndOwner=hwnd_;
+        dialog.lpstrFile=filename;dialog.nMaxFile=4096;
+        dialog.lpstrInitialDir=initial.c_str();dialog.lpstrTitle=L"Save theme";
+        dialog.lpstrFilter=L"Synth2 themes (*.json)\0*.json\0";
+        dialog.lpstrDefExt=L"json";
+        // Overwrite confirmation is handled in SaveTo, using the full theme key.
+        dialog.Flags=OFN_EXPLORER|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|OFN_HIDEREADONLY;
+        if(!GetSaveFileNameW(&dialog))return;
+        const auto key=winthemefiles::KeyForSavePath(root,std::filesystem::path(filename));
+        if(key.empty()){
+            MessageBoxW(hwnd_,L"Choose a valid .json theme name inside the Themes folder.",L"Themes",MB_OK|MB_ICONWARNING);return;
+        }
+        SaveTo(key,false);
+    }
     void Save(bool as){
-        std::wstring name=Wide(associated_);
-        if(as||name.empty()){if(!win::AskText(hwnd_,L"Save theme",L"Theme name (or folder/name)",name))return;}
-        const std::string safe=winthemefiles::SafeKey(Utf8(name));
-        if(safe.empty()){MessageBoxW(hwnd_,L"Invalid theme name or relative folder path.",L"Themes",MB_OK|MB_ICONWARNING);return;}
-        bool ambiguous=false;const auto existing=winthemefiles::ExistingFile(host_.themeFolder(),safe,ambiguous);
-        if((as||associated_.empty())&&!existing.empty()&&MessageBoxW(hwnd_,L"Replace the existing theme? A backup will be retained.",L"Themes",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
-        if(!winthemefiles::Save(host_.themeFolder(),safe,host_.theme(),host_.voice())){MessageBoxW(hwnd_,L"Unable to save theme.",L"Themes",MB_OK|MB_ICONWARNING);return;}
-        host_.apply(host_.theme(),safe);associated_=safe;Populate();
+        if(as){NewTheme();return;}
+        const auto entries=Entries();const size_t factory=themes::Factory().size();
+        HMENU menu=CreatePopupMenu();if(!menu)return;
+        constexpr UINT newTheme=20000; // outside the theme command range (max 10000 files)
+        AppendMenuW(menu,MF_STRING,newTheme,L"New Theme");
+        if(entries.size()>factory){
+            AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+            // Same nested user tree as Load; built-in factory themes cannot be overwritten.
+            int active=-1;
+            for(size_t i=factory;i<entries.size();++i)if(winthemefiles::SameName(entries[i].name,associated_)){active=int(i);break;}
+            winthemefiles::AppendUserTree(menu,winthemefiles::UserTree(entries,factory),entries,1,active,true);
+        }
+        RECT r{};GetWindowRect(GetDlgItem(hwnd_,kSave),&r);
+        const int choice=int(TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY,r.left,r.bottom,0,hwnd_,nullptr));DestroyMenu(menu);
+        if(choice==int(newTheme)){NewTheme();return;}
+        if(choice>0 && size_t(choice-1)>=factory && size_t(choice-1)<entries.size())SaveTo(entries[size_t(choice-1)].name,true);
     }
     void Command(int id,int code){
         if(id==kHex&&code==EN_CHANGE&&!populating_){uint32_t c=0;if(themes::ParseHex(Utf8(Text(hex_)),c))Change(c,false);return;}
@@ -265,8 +313,11 @@ private:
         if(id==kClose||id==kCancel){Close();return;}
         if(preset_){if(id==kReset){presetValue_=winpresetcolour::kDefault;Populate();}else if(id==kOK&&commit_&&commit_(presetValue_))Close();return;}
         switch(id){
-        case kReset:Change(Selected()<themes::kSlotCount?themes::Synth2()[size_t(Selected())]:winvoice::Default(themes::Synth2())[size_t(Selected()-themes::kSlotCount)]);break;
-        case kResetAll:host_.edit(themes::Synth2());host_.setVoice(winvoice::Default(themes::Synth2()));associated_.clear();Populate();break;
+        case kReset:Change(host_.resetBaseline().Colour(Selected()));break;
+        case kResetAll:{
+            const auto saved=host_.resetBaseline();
+            host_.edit(saved.standard);host_.setVoice(saved.extra);Populate();break;
+        }
         case kDefault:if(host_.saveDefault&&!host_.saveDefault())MessageBoxW(hwnd_,L"Unable to save default theme.",L"Themes",MB_OK|MB_ICONWARNING);break;
         case kLoad:Load();break;case kSave:Save(false);break;case kSaveAs:Save(true);break;
         case kDelete:{

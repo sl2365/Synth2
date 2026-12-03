@@ -17,6 +17,7 @@
 #include "WindowsHttp.hpp"
 #include "WindowsFavouritesLookup.hpp"
 #include "WindowsVoiceGrid.hpp"
+#include "WindowsThemeReset.hpp"
 #include "WindowsVoiceActivity.hpp"
 
 namespace oxo {
@@ -170,6 +171,7 @@ private:
     void setVoiceGrid(const winvoice::Palette& palette);
     void setPresetTextColours(bool enabled);
     void syncTheme();
+    void captureThemeResetBaseline();
     void showParameterMenu(const Control& c);
     void reloadPatch();
     void stepPatch(int direction);
@@ -290,6 +292,7 @@ private:
     std::string activeThemeFile_; // exact named file; empty for factory/unsaved edits
     std::array<Gdiplus::Color, themes::kSlotCount> colors_; // theme_ as GDI+ colours
     winvoice::Palette voiceGrid_{}; // Windows-only display, browser, voice grid and dropdown colours
+    wintheme::ResetSnapshot themeResetBaseline_{};
     bool presetTextColours_ = true; // individual preset colour tags, opt-out in Themes
     std::unique_ptr<ThemeEditorWindow> themeEditor_,presetColourEditor_;
     std::unique_ptr<TextCache> textCache_; // GDI+ objects: lives between GdiplusStartup / Shutdown
