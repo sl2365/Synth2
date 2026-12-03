@@ -125,16 +125,17 @@ private:
                const std::vector<int>& shapes);
     void label(float x, float y, const wchar_t* text);
     void badge(float x, float y, const wchar_t* text, int id = -1);
+    enum class TextVertical { Line, Ink, XHeight };
     void text(Gdiplus::Graphics& g, const std::wstring& s, float x, float y, float w, float h, float size,
               Gdiplus::Color c, bool bold = false, bool centred = false, bool mono = false,
-              bool centreInkVertically = false);
+              TextVertical vertical = TextVertical::Line);
     bool visible(const Gdiplus::RectF& design) const;
     static Gdiplus::RectF bounds(const Control& c);
     static Gdiplus::RectF chromeRect(int id);
     void invalidate(const Gdiplus::RectF& design) const;
     void invalidateParam(int id) const;
     void valueChanged(int id);
-    void hoverChanged(int control, int chrome);
+    void hoverChanged(int control, int chrome, int param = -1);
     void drawStatic(Gdiplus::Graphics& g);
     void drawDynamic(Gdiplus::Graphics& g);
     void drawControlStatic(Gdiplus::Graphics& g, const Control& c);
@@ -238,6 +239,7 @@ private:
     int value(int id) const;
     std::wstring formatted(int id) const;
     std::wstring patchName() const;
+    std::wstring parameterReadout(int id) const;
     void show(int id);
     // SynthModel.flash: a timed message on LCD line 2 (instead of the
     // bank); an empty text clears it.
@@ -333,6 +335,7 @@ private:
     // the Windows GUI repaint, without changing any audio/voice envelopes.
     winvoice::ActivityDisplay voiceActivityDisplay_{};
     uint64_t visibleVoiceStates_ = 0;
+    int hoveredParam_ = -1; // LCD-only, independent of visual button hover
     int hoveredControl_ = -1;
     int hoveredChrome_ = 0;
     bool trackingMouseLeave_ = false;

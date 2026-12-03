@@ -255,6 +255,7 @@ public:
         std::unique_ptr<GraphicsPath> path; // at the origin; null = nothing fits
         RectF ink;                          // its ink bounds
         float refY = 0, refH = 0;           // the line's reference ink ("Agjpqy")
+        float xHeightY = 0, xHeightH = 0;   // shared lowercase body ("x")
     };
     TextCache() : segoe_(L"Segoe UI"), consolas_(L"Consolas") {
         format_.SetFormatFlags(StringFormatFlagsNoWrap | StringFormatFlagsNoClip);
@@ -305,6 +306,17 @@ private:
         if(!make(L"Agjpqy",size,mono,reference,metrics)) return shape;
         shape.refY=metrics.Y;
         shape.refH=metrics.Height;
+        // Use one reference glyph for every caption at this font and size.
+        // Ascenders and descenders must not move the button text baseline.
+        // Fall back to the existing line reference if the font cannot supply x.
+        shape.xHeightY=shape.refY;
+        shape.xHeightH=shape.refH;
+        reference.Reset();
+        RectF xMetrics{};
+        if(make(L"x",size,mono,reference,xMetrics) && xMetrics.Height>0.f) {
+            shape.xHeightY=xMetrics.Y;
+            shape.xHeightH=xMetrics.Height;
+        }
         shape.path=std::move(path);
         return shape;
     }
@@ -509,6 +521,8 @@ void WindowsEditor::removedFromParent() {
     rememberNextSize_=false;
     updateCheck_.Cancel(); // no answer for a closed editor, no thread left behind
     flash({});
+    hoverChanged(-1,0);
+    trackingMouseLeave_=false;
     if(editName_) {DestroyWindow(editName_);editName_=nullptr;}
     if(window_) {KillTimer(window_,1);DestroyWindow(window_);window_=nullptr;windowClass().Release();}
     releaseBuffers(); // the editor object may outlive its window: no bitmaps while closed
@@ -549,8 +563,11 @@ void WindowsEditor::flash(const std::wstring& text,unsigned milliseconds) {
 }
 // SynthModel.show: an edit from the panel names the param and its value
 // for 1.5 s (host automation shows nothing).
+std::wstring WindowsEditor::parameterReadout(int id) const {
+    return toWide(hooks_.displayName ? hooks_.displayName(hooks_.ctx,id) : "")+L":  "+formatted(id);
+}
 void WindowsEditor::show(int id) {
-    flash(toWide(hooks_.displayName ? hooks_.displayName(hooks_.ctx,id) : "")+L":  "+formatted(id));
+    flash(parameterReadout(id));
 }
 
 void WindowsEditor::useSection(SectionId section) {
@@ -1618,17 +1635,21 @@ bool WindowsEditor::pickTheme(int command,const std::vector<themes::Named>& pick
 // the DYNAMIC parts (knob pointers, LEDs, values, waves, badges, LCD texts,
 // voice grid, hover, browser), only where the window is invalid.
 void WindowsEditor::text(Graphics& g,const std::wstring& s,float x,float y,float w,float h,float size,
-                         Color c,bool,bool centred,bool mono,bool centreInkVertically) {
+                         Color c,bool,bool centred,bool mono,TextVertical vertical) {
     if(s.empty() || w<=2.f || h<=1.f || !textCache_ || !visible(RectF(x,y,w,h))) return;
     // Font size is chosen by the control, NEVER reduced to fit the string.
     const float fontSize=size<13.f ? std::max(10.8f,size*1.08f) : size;
     const auto& shape=textCache_->get(s,fontSize,w-2.f,mono);
     if(!shape.path) return;
     const float left=centred ? x+(w-shape.ink.Width)*.5f : x+1.f;
-    // Button captions are centred by their actual visible glyph bounds.
-    // Other text retains its shared reference baseline.
-    const float top=y+(h-(centreInkVertically?shape.ink.Height:shape.refH))*.5f;
-    const float referenceY=centreInkVertically?shape.ink.Y:shape.refY;
+    // Ordinary button captions share the lowercase x-height baseline.
+    // ON, symbols and dropdown cells retain their previous ink centring;
+    // other text retains its existing line reference.
+    const float referenceH=vertical==TextVertical::XHeight ? shape.xHeightH :
+                           vertical==TextVertical::Ink ? shape.ink.Height : shape.refH;
+    const float referenceY=vertical==TextVertical::XHeight ? shape.xHeightY :
+                           vertical==TextVertical::Ink ? shape.ink.Y : shape.refY;
+    const float top=y+(h-referenceH)*.5f;
     const GraphicsState saved=g.Save();
     g.SetClip(RectF(x,y,w,h),CombineModeIntersect);
     g.TranslateTransform(left-shape.ink.X,top-referenceY);
@@ -1658,19 +1679,29 @@ void WindowsEditor::invalidate(const RectF& r) const {
 void WindowsEditor::invalidateParam(int id) const {
     for(const auto& c:controls_) if(c.id==id) invalidate(bounds(c));
     if(id==38 || id==94) invalidate(kGridRect);
+    const int readoutId=dragId_>=0 ? dragId_ : hoveredParam_;
+    // Effect type also changes the names/formatting of its three controls.
+    if(readoutId>=0 && (id==readoutId || id==78)) invalidate(kLcdRect);
 }
 void WindowsEditor::valueChanged(int id) {
     if(id>=0 && id<int(knownValues_.size())) knownValues_[size_t(id)]=value(id);
     invalidateParam(id);
 }
-// Hover is visual only: redraw the old and the new target, nothing else.
-void WindowsEditor::hoverChanged(int control,int chrome) {
-    if(control==hoveredControl_ && chrome==hoveredChrome_) return;
-    for(const int c:{hoveredControl_,control})
-        if(c>=0 && c<int(controls_.size())) invalidate(bounds(controls_[size_t(c)]));
-    for(const int c:{hoveredChrome_,chrome}) if(c) invalidate(chromeRect(c));
-    hoveredControl_=control;
-    hoveredChrome_=chrome;
+// Keep visual button hover independent from the parameter LCD readout.
+void WindowsEditor::hoverChanged(int control,int chrome,int param) {
+    if(control!=hoveredControl_) {
+        for(const int c:{hoveredControl_,control})
+            if(c>=0 && c<int(controls_.size())) invalidate(bounds(controls_[size_t(c)]));
+        hoveredControl_=control;
+    }
+    if(chrome!=hoveredChrome_) {
+        for(const int c:{hoveredChrome_,chrome}) if(c) invalidate(chromeRect(c));
+        hoveredChrome_=chrome;
+    }
+    if(param!=hoveredParam_) {
+        hoveredParam_=param;
+        invalidate(kLcdRect);
+    }
 }
 
 // MIDI learn: use the cycle button alone for grouped LED selectors.
@@ -1707,6 +1738,7 @@ void WindowsEditor::buildLearnRects() {
 void WindowsEditor::setLearn(bool on) {
     if(on && browser_) closeBrowser(); // SynthModel.toggleLearn
     midiLearn_=on;
+    hoverChanged(-1,0);
     learnTarget_=learnPrevTarget_=-1;
     if(on) {
         if(hooks_.lastCC) lastCcToken_=hooks_.lastCC(hooks_.ctx);
@@ -1790,7 +1822,7 @@ void WindowsEditor::drawChrome(Graphics& g,int id,bool hovered) {
     const Color face=id==5 ? rgb(int(voiceGrid_[winvoice::WriteButton])) : p[kButton];
     darkButton(g,face,r.X,r.Y,r.Width,r.Height,hovered);
     if(id==3 || id==4) {
-        text(g,id==3?L"<":L">",r.X+1,r.Y,r.Width-3,r.Height,13,rgb(0xFFFFFF),true,true,false,true);
+        text(g,id==3?L"<":L">",r.X+1,r.Y,r.Width-3,r.Height,13,rgb(0xFFFFFF),true,true,false,TextVertical::Ink);
     } else if(id==17) {
         // Reload glyph: open at the top, with a two-stroke arrowhead.
         // Keep both strokes separate and readable at 100% zoom.
@@ -1804,9 +1836,9 @@ void WindowsEditor::drawChrome(Graphics& g,int id,bool hovered) {
         g.DrawLine(&arrow,tip,PointF(cx-2.2f,cy-.4f));  // inner arrowhead stroke
     } else if(id==16) {
         const int percent=int(std::lround(100.f*float(rect.getWidth())/kDesignWidth));
-        text(g,L"Zoom "+std::to_wstring(percent)+L"%",r.X,r.Y,r.Width,r.Height,10,rgb(0xFFFFFF),true,true,false,true);
+        text(g,L"Zoom "+std::to_wstring(percent)+L"%",r.X,r.Y,r.Width,r.Height,10,rgb(0xFFFFFF),true,true,false,TextVertical::XHeight);
     } else {
-        text(g,id==5?L"write":L"menu",r.X,r.Y,r.Width,r.Height,11,rgb(0xFFFFFF),true,true,false,true);
+        text(g,id==5?L"write":L"menu",r.X,r.Y,r.Width,r.Height,11,rgb(0xFFFFFF),true,true,false,TextVertical::XHeight);
     }
 }
 
@@ -1848,7 +1880,7 @@ void WindowsEditor::drawControlStatic(Graphics& g,const Control& c) {
         darkButton(g,p[kButton],c.x,c.y,c.w,c.h);
         text(g,c.label,c.x+(c.kind==Kind::Toggle?12.f:0.f),
              c.y,
-             c.w-(c.kind==Kind::Toggle?14.f:0.f),c.h,10.5f,rgb(0xE8E8E8),true,true,false,true);
+             c.w-(c.kind==Kind::Toggle?14.f:0.f),c.h,10.5f,rgb(0xE8E8E8),true,true,false,c.label==L"ON" ? TextVertical::Ink : TextVertical::XHeight);
         return;
     case Kind::Display: {
         LinearGradientBrush lcd(PointF(c.x,c.y),PointF(c.x,c.y+c.h),p[kDisplayTop],p[kDisplayBottom]);
@@ -1909,7 +1941,7 @@ void WindowsEditor::drawControlDynamic(Graphics& g,const Control& c,bool hovered
             darkButton(g,p[kButton],c.x,c.y,c.w,c.h,true);
             text(g,c.label,c.x+(c.kind==Kind::Toggle?12.f:0.f),
                  c.y,
-                 c.w-(c.kind==Kind::Toggle?14.f:0.f),c.h,10.5f,rgb(0xE8E8E8),true,true,false,true);
+                 c.w-(c.kind==Kind::Toggle?14.f:0.f),c.h,10.5f,rgb(0xE8E8E8),true,true,false,c.label==L"ON" ? TextVertical::Ink : TextVertical::XHeight);
         }
         if(c.kind==Kind::Toggle) {
             const bool on=value(c.id)!=0;
@@ -2089,7 +2121,10 @@ void WindowsEditor::drawDynamic(Graphics& g) {
         if(prefix) std::swprintf(formattedNumber,16,L"%03d: ",prefix);
         else std::wcscpy(formattedNumber,L"---: ");
         text(g,std::wstring(formattedNumber)+patchName(),60,489,330,25,17,presetNameInk(loadedBank,loadedSlot),true,false,true);
-        std::wstring second=flashText_;
+        // While dragging, keep the adjusted control in the readout even if
+        // the pointer moves over another control. Hover alone never starts an edit.
+        const int readoutId=dragId_>=0 ? dragId_ : hoveredParam_;
+        std::wstring second=readoutId>=0 ? parameterReadout(readoutId) : flashText_;
         if(second.empty()) {
             if(loadedBank>=0 && loadedBank<int(banks_.size())) {
                 wchar_t num[16];std::swprintf(num,16,L"%02d: ",displayBankNumber(loadedBank));
@@ -2133,7 +2168,7 @@ void WindowsEditor::drawDynamic(Graphics& g) {
         }
     } else {
         darkButton(g,rgb(0xA30D0D),558,488,186,24,hoveredChrome_==8);
-        text(g,L"Exit MIDI Learn",558,488,186,24,11,rgb(0xFFFFFF),true,true,false,true);
+        text(g,L"Exit MIDI Learn",558,488,186,24,11,rgb(0xFFFFFF),true,true,false,TextVertical::XHeight);
         text(g,L"Select a control, then move a MIDI CC",548,518,206,20,9,p[kLabel],true,true);
     }
     if(browser_ && visible(kBrowserRect)) drawBrowser(g);
@@ -2394,6 +2429,7 @@ void WindowsEditor::pruneFavourites(const std::string& bank,int slot) {
 }
 void WindowsEditor::openBrowser(bool writing) {
     browser_=true;writing_=writing;
+    hoverChanged(-1,0);
     bankScroll_=slotScroll_=0;selectedSlot_=-1;
     // SynthModel.openBrowser: opening selects the loaded program's bank (the
     // write dialog: refreshBanks then leaves a read-only one for User).
@@ -2414,6 +2450,7 @@ void WindowsEditor::openBrowser(bool writing) {
 }
 void WindowsEditor::closeBrowser() {
     browser_=writing_=false;
+    hoverChanged(-1,0);
     if(selectedBank_==kNewUserBank) selectedBank_=-1; // the next refresh selects the loaded bank
     updateEditControl();
     repaint();
@@ -2755,21 +2792,21 @@ void WindowsEditor::drawBrowser(Graphics& g) {
     text(g,writing_?L"Write patch":L"Banks",x+7,y+2,135,24,12,p[kHeaderText],true);
     if(writing_) {
         darkButton(g,p[kButton],514,38,84,20,hoveredChrome_==9);
-        text(g,L"Write patch",514,38,84,20,10,rgb(0xFFFFFF),true,true,false,true);
+        text(g,L"Write patch",514,38,84,20,10,rgb(0xFFFFFF),true,true,false,TextVertical::XHeight);
         darkButton(g,p[kButton],604,38,74,20,hoveredChrome_==10);
-        text(g,L"New bank...",604,38,74,20,10,rgb(0xFFFFFF),true,true,false,true);
+        text(g,L"New bank...",604,38,74,20,10,rgb(0xFFFFFF),true,true,false,TextVertical::XHeight);
     } else {
         darkButton(g,p[kButton],348,38,76,20,hoveredChrome_==15);
-        text(g,L"Favourite",348,38,76,20,10,rgb(0xFFFFFF),true,true,false,true);
+        text(g,L"Favourite",348,38,76,20,10,rgb(0xFFFFFF),true,true,false,TextVertical::XHeight);
         darkButton(g,p[kButton],430,38,66,20,hoveredChrome_==11);
-        text(g,L"Import...",430,38,66,20,10,rgb(0xFFFFFF),true,true,false,true);
+        text(g,L"Import...",430,38,66,20,10,rgb(0xFFFFFF),true,true,false,TextVertical::XHeight);
         darkButton(g,p[kButton],502,38,112,20,hoveredChrome_==12);
-        text(g,L"Library folder",502,38,112,20,10,rgb(0xFFFFFF),true,true,false,true);
+        text(g,L"Library folder",502,38,112,20,10,rgb(0xFFFFFF),true,true,false,TextVertical::XHeight);
         darkButton(g,p[kButton],620,38,60,20,hoveredChrome_==13);
-        text(g,L"Refresh",620,38,60,20,10,rgb(0xFFFFFF),true,true,false,true);
+        text(g,L"Refresh",620,38,60,20,10,rgb(0xFFFFFF),true,true,false,TextVertical::XHeight);
     }
     darkButton(g,p[kButton],690,38,64,20,hoveredChrome_==14);
-    text(g,L"Close",690,38,64,20,10,rgb(0xFFFFFF),true,true,false,true);
+    text(g,L"Close",690,38,64,20,10,rgb(0xFFFFFF),true,true,false,TextVertical::XHeight);
     fill(g,browserBackground,x+1,y+28,190,h-30);
     fill(g,browserBackground,x+191,y+28,w-192,h-30);
     stroke(g,p[kHeader],x+190,y+28,1,h-30);
@@ -3292,10 +3329,11 @@ HCURSOR WindowsEditor::dragCursor() {
 }
 
 // Hover uses the same design-space hit rectangles as clicks. It only
-// invalidates the window when the hovered target changes; idle redraws remain off.
+// invalidates the affected region when the target changes; idle redraws remain off.
 void WindowsEditor::updateHover(float x,float y) {
     int nextControl=-1;
     int nextChrome=0;
+    int nextParam=-1;
     // The Zoom button uses the former sl23 top-right position.
     // The browser covers only the central panel; bottom controls remain active.
     if(x>=482.f && x<572.f && y>=5.f && y<25.f) nextChrome=16;
@@ -3326,15 +3364,18 @@ void WindowsEditor::updateHover(float x,float y) {
             // always highlight the control that will receive the click.
             for(size_t i=controls_.size();i>0;--i) {
                 const auto& c=controls_[i-1];
-                // Highlight clickable buttons only, not waves, LEDs or LCD displays.
-                if(c.id<0 || (c.kind!=Kind::Toggle && c.kind!=Kind::Cycle && c.kind!=Kind::Badge)) continue;
-                if(x>=c.x && x<c.x+c.w && y>=c.y && y<c.y+c.h) {
+                if(c.id<0 || c.kind==Kind::Label || x<c.x || x>=c.x+c.w || y<c.y || y>=c.y+c.h) continue;
+                // The readout follows the topmost parameter, including knobs,
+                // displays, waves and radio LEDs. Keep the previous button-only
+                // highlight behaviour and cursor independent of the readout.
+                if(nextParam<0) nextParam=c.id;
+                if(c.kind==Kind::Toggle || c.kind==Kind::Cycle || c.kind==Kind::Badge) {
                     nextControl=int(i-1);break;
                 }
             }
         }
     }
-    hoverChanged(nextControl,nextChrome);
+    hoverChanged(nextControl,nextChrome,nextParam);
 }
 
 void WindowsEditor::mouseDown(float x,float y,bool doubleClick) {
@@ -3371,6 +3412,7 @@ void WindowsEditor::mouseDown(float x,float y,bool doubleClick) {
         resizeStartWidth_=rect.getWidth();
         restoreZoomPending_=false;
         resizeDragging_=true;
+        hoverChanged(-1,0);
         SetCapture(window_);
         return;
     }
@@ -3477,7 +3519,7 @@ void WindowsEditor::mouseMove(float x, float y) {
         if(layoutDragging_)moveLayoutDrag(x,y);
         return;
     }
-    updateHover(x,y);
+    if(!resizeDragging_ && !press_.active) updateHover(x,y);
     if(press_.active) {dragMove(x,y);return;}
     if(resizeDragging_) {
         POINT current{};GetCursorPos(&current);
@@ -3509,6 +3551,7 @@ void WindowsEditor::mouseUp() {
     if(dragId_<0)return;
     if(hooks_.endEdit)hooks_.endEdit(hooks_.ctx,dragId_);
     dragId_=-1;
+    invalidate(kLcdRect);
     if(GetCapture()==window_)ReleaseCapture();
 }
 void WindowsEditor::wheel(int direction,float x,float y) {
@@ -3993,7 +4036,7 @@ void WindowsEditor::drawParameterMenu(Graphics& g){
         fill(g,ref(hot?winvoice::PopupHighlight:winvoice::PopupBackground),r.X,r.Y,r.Width,r.Height);
         const auto ink=ref(hot?winvoice::PopupHighlightText:winvoice::PopupText);
         if(wave){constexpr int shapes[]={6,3,5,7,8,0};drawWaveIcon(g,shapes[item.value],r.X+4,r.Y+3,r.Width-8,r.Height-6,ink);}
-        else text(g,item.label,r.X+2,r.Y,r.Width-4,r.Height,11,ink,true,true,false,true);
+        else text(g,item.label,r.X+2,r.Y,r.Width-4,r.Height,11,ink,true,true,false,TextVertical::Ink);
         stroke(g,ref(winvoice::PopupBorder),r.X,r.Y,r.Width,r.Height,.65f);
     }
     stroke(g,ref(winvoice::PopupBorder),bounds.X,bounds.Y,bounds.Width,bounds.Height,1.f);
@@ -4033,6 +4076,7 @@ void WindowsEditor::showParameterMenu(const Control& c){
     parameterMenuBounds_=RectF(x,y,w,h);parameterMenuId_=id;parameterMenuRows_=rows;parameterMenuHover_=-1;
     for(int i=0;i<count;++i){parameterMenuItems_[size_t(i)].area=RectF(x+(i/rows)*cellW,y+(i%rows)*cellH,cellW,cellH);
         if(parameterMenuItems_[size_t(i)].value==value(id))parameterMenuHover_=i;}
+    hoverChanged(-1,0);
     SetCapture(window_);repaint();
 }
 void WindowsEditor::tick() {
@@ -4265,6 +4309,7 @@ LRESULT WindowsEditor::windowMessage(UINT msg,WPARAM wp,LPARAM lp) {
         return DefWindowProcW(window_,msg,wp,lp);
     case kFieldKeyMessage:keyDown(UINT(wp));return 0;
     case WM_CONTEXTMENU: {
+        hoverChanged(-1,0);
         if(parameterMenuId_>=0){closeParameterMenu();return 0;}
         POINT p{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
         if(p.x!=-1 || p.y!=-1) { // -1, -1 = from the keyboard
