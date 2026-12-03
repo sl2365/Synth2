@@ -3374,13 +3374,17 @@ void WindowsEditor::updateHover(float x,float y) {
         if(nextChrome==0 && !midiLearn_) { // learn mode: the hotspots take the clicks
             // Match mouseDown's reverse draw order so overlapping hit areas
             // always highlight the control that will receive the click.
+            bool foundParameter=false;
             for(size_t i=controls_.size();i>0;--i) {
                 const auto& c=controls_[i-1];
                 if(c.id<0 || c.kind==Kind::Label || x<c.x || x>=c.x+c.w || y<c.y || y>=c.y+c.h) continue;
-                // The readout follows the topmost parameter, including knobs,
-                // displays, waves and radio LEDs. Keep the previous button-only
-                // highlight behaviour and cursor independent of the readout.
-                if(nextParam<0) nextParam=c.id;
+                // Only the topmost knob supplies a hover LCD readout. A
+                // non-knob parameter blocks readout from a knob underneath it.
+                // Keep button highlighting independent of the readout.
+                if(!foundParameter) {
+                    foundParameter=true;
+                    if(c.kind==Kind::Knob) nextParam=c.id;
+                }
                 if(c.kind==Kind::Toggle || c.kind==Kind::Cycle || c.kind==Kind::Badge) {
                     nextControl=int(i-1);break;
                 }
