@@ -36,6 +36,8 @@ public:
     Lfo() { Reset(); }
     void Reset() {
         phase_ = 0;
+        squareAmpActive_ = false;
+        squareAmpValue_ = 1.0;
         state_ = kSeed;
         prev_ = Random();
         cur_ = Random();
@@ -69,6 +71,11 @@ public:
     void Render(double *out, int n, int type, double hz, double sampleRate, int32_t *steps = nullptr, int pitchSteps = 0,
                 bool amp = false) {
         const double inc = hz / sampleRate, sn = pitchSteps;
+        // De-click only square-wave amplitude modulation. Preserve the original
+        // plateaus and phase; round the edge over at most 1 ms (10% of a cycle).
+        const bool smooth = amp && type == 2;
+        if (!smooth) squareAmpActive_ = false;
+        const double slew = smooth ? 2.0 / std::max(1.0, sampleRate * std::min(0.001, 0.1 / std::max(hz, 0.001))) : 0.0;
         for (int i = 0; i < n; ++i) {
             switch (type) {
             case 0: out[i] = 1.0 - 2.0 * phase_; break;
@@ -90,6 +97,11 @@ public:
                 default: s = std::copysign(std::floor(sn * std::fabs(v) + 0.25), v); break;
                 }
                 steps[i] = int32_t(s);
+            }
+            if (smooth) {
+                if (!squareAmpActive_) { squareAmpValue_ = out[i]; squareAmpActive_ = true; }
+                else squareAmpValue_ += std::clamp(out[i] - squareAmpValue_, -slew, slew);
+                out[i] = squareAmpValue_;
             }
             phase_ += inc;
             if (phase_ >= 1.0) {
@@ -115,6 +127,8 @@ private:
 
     double phase_ = 0, prev_ = 0, cur_ = 0;
     uint32_t state_ = kSeed;
+    bool squareAmpActive_ = false;
+    double squareAmpValue_ = 1.0;
 };
 
 } // namespace oxo::s2

@@ -74,7 +74,7 @@ private:
         std::string source;
         bool readOnly = false;
         std::vector<std::string> slots;
-        std::vector<uint8_t> slotColors; // 0=not read, 1=default, 2..8=Synth1 colours
+        std::vector<uint32_t> slotColors; // RGB or winpresetcolour sentinel
         std::vector<int> slotOrder; // display position -> real slot number (never renumbers patches)
         std::wstring wideName; // for the natural sort
     };
@@ -126,7 +126,8 @@ private:
     void label(float x, float y, const wchar_t* text);
     void badge(float x, float y, const wchar_t* text, int id = -1);
     void text(Gdiplus::Graphics& g, const std::wstring& s, float x, float y, float w, float h, float size,
-              Gdiplus::Color c, bool bold = false, bool centred = false, bool mono = false);
+              Gdiplus::Color c, bool bold = false, bool centred = false, bool mono = false,
+              bool centreInkVertically = false);
     bool visible(const Gdiplus::RectF& design) const;
     static Gdiplus::RectF bounds(const Control& c);
     static Gdiplus::RectF chromeRect(int id);
@@ -147,6 +148,16 @@ private:
     void showMainMenu(int x, int y);
     void showThemeMenu(int x, int y);
     void showThemeEditor();
+    Gdiplus::Color presetNameInk(int bank,int slot);
+    void showPresetColourEditor(const std::string& path,const std::wstring& label);
+    struct ParameterMenuItem { std::wstring label; int value; Gdiplus::RectF area; };
+    std::vector<ParameterMenuItem> parameterMenuItems_;
+    int parameterMenuId_=-1, parameterMenuHover_=-1, parameterMenuRows_=1;
+    Gdiplus::RectF parameterMenuBounds_;
+    void closeParameterMenu();
+    int parameterMenuHit(float x,float y) const;
+    void drawParameterMenu(Gdiplus::Graphics& g);
+    void drawWaveIcon(Gdiplus::Graphics& g,int shape,float x,float y,float w,float h,const Gdiplus::Color& ink);
     void showAbout();
     void openUserManual();
     void checkForUpdates();
@@ -158,7 +169,7 @@ private:
     void setVoiceGrid(const winvoice::Palette& palette);
     void setPresetTextColours(bool enabled);
     void syncTheme();
-    void showParameterMenu(int id, int x, int y);
+    void showParameterMenu(const Control& c);
     void reloadPatch();
     void stepPatch(int direction);
     void showFileDialog(bool save);
@@ -276,9 +287,9 @@ private:
     themes::Palette theme_ = themes::Synth2(); // this instance's palette (kept in the session)
     std::string activeThemeFile_; // exact named file; empty for factory/unsaved edits
     std::array<Gdiplus::Color, themes::kSlotCount> colors_; // theme_ as GDI+ colours
-    winvoice::Palette voiceGrid_{}; // Windows-only voice grid (4) plus browser-selection colour
-    bool presetTextColours_ = true; // browser preset colour tags, opt-out in Themes
-    std::unique_ptr<ThemeEditorWindow> themeEditor_;
+    winvoice::Palette voiceGrid_{}; // Windows-only display, browser, voice grid and dropdown colours
+    bool presetTextColours_ = true; // individual preset colour tags, opt-out in Themes
+    std::unique_ptr<ThemeEditorWindow> themeEditor_,presetColourEditor_;
     std::unique_ptr<TextCache> textCache_; // GDI+ objects: lives between GdiplusStartup / Shutdown
     // Persistent bitmaps, recreated only on resize: the static layer and the back buffer.
     struct Buffer { HDC dc = nullptr; HBITMAP bitmap = nullptr; HGDIOBJ previous = nullptr; };

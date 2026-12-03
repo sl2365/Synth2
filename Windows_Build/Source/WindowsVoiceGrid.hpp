@@ -1,10 +1,11 @@
 #pragma once
 // Windows-only grid and browser colours: current state is persisted in
-// theme_current.json; named themes live only in Themes/*.json files.
+// theme_current.json; named themes live only in Themes/[folder/]*.json files.
 // There is no fallback to legacy themes.json or voice_grid_themes.json.
 // The shared 13-colour Palette and Mac/iPad theme contract are unchanged.
 #include "EditorCore/Themes.hpp"
 #include "EditorCore/Json.hpp"
+#include "WindowsThemePaths.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -16,19 +17,24 @@
 
 namespace oxo::winvoice {
 namespace fs = std::filesystem;
-using Palette = std::array<uint32_t,6>;
-inline constexpr std::array<const char*,6> Keys={
+enum ExtraSlot { GridBorder, GridEmpty, GridPlaying, GridReleased, BrowserSelection, BrowserBackground, WriteButton, VersionDisplay, PresetName, PopupBackground, PopupText, PopupBorder, PopupHighlight, PopupHighlightText, ExtraCount };
+using Palette = std::array<uint32_t,ExtraCount>;
+inline constexpr std::array<const char*,ExtraCount> Keys={
     "voiceGridBorder","voiceGridEmpty","voiceGridPlaying","voiceGridReleased",
-    "browserSelection","browserBackground"};
-inline constexpr std::array<const wchar_t*,6> Labels={
+    "browserSelection","browserBackground",
+    "writeButton","versionDisplay","presetName","popupBackground","popupText","popupBorder","popupHighlight","popupHighlightText"};
+inline constexpr std::array<const wchar_t*,ExtraCount> Labels={
     L"Voice Grid Border",L"Voice Grid Empty",L"Voice Grid Playing",L"Voice Grid Released",
-    L"Browser Selection",L"Browser Background"};
+    L"Browser Selection",L"Browser Background",
+    L"Write Button",L"Version Display",L"Preset Name",L"Dropdown Background",L"Dropdown Text",L"Dropdown Border",L"Dropdown Highlight",L"Dropdown Highlight Text"};
 inline Palette Default(const themes::Palette& theme) {
     const uint32_t label=theme[themes::kLabel];
     const uint32_t border=(((label>>16)&255u)*17u/100u<<16)|
                           (((label>>8)&255u)*17u/100u<<8)|((label&255u)*17u/100u);
     return {border,0x000000,0xFFFFFF,0x999999,theme[themes::kDisplayText],
-            theme[themes::kDisplayBottom]};
+            theme[themes::kDisplayBottom],0xB81715,0xAD0F0C,0xE0FFFF,
+            theme[themes::kDisplayBottom],theme[themes::kDisplayText],theme[themes::kHeader],
+            theme[themes::kDisplayText],theme[themes::kDisplayBottom]};
 }
 inline bool ReadJson(const fs::path& path,json::Value& out) {
     std::error_code ec;
@@ -57,14 +63,9 @@ inline bool FromCurrentState(const fs::path& file,const themes::Palette& theme,P
            ReadExtras(*current,result);
 }
 inline bool FromFiles(const fs::path& folder,const themes::Palette& theme,Palette& result) {
-    std::error_code ec;
-    for(fs::directory_iterator it(folder,fs::directory_options::skip_permission_denied,ec),end;
-        !ec && it!=end;it.increment(ec)) {
-        std::string ext=it->path().extension().string();
-        std::transform(ext.begin(),ext.end(),ext.begin(),[](unsigned char c){return char(std::tolower(c));});
-        if(ext!=".json")continue;
+    for(const auto& file:winthemepaths::Files(folder)) {
         json::Value custom;
-        if(ReadJson(it->path(),custom) && themes::FromHexMap(custom)==theme && ReadExtras(custom,result))
+        if(ReadJson(file,custom) && themes::FromHexMap(custom)==theme && ReadExtras(custom,result))
             return true;
     }
     return false;
@@ -84,7 +85,7 @@ inline Palette Load(const fs::path& root,const themes::Palette& theme) {
     FromFiles(root/"Themes",theme,palette);
     return palette;
 }
-// Persist the live 19-colour selection in theme_current.json, separately
+// Persist the live expanded colour selection in theme_current.json, separately
 // from the standalone named theme files.
 inline bool Remember(themes::Store& store,const Palette& palette) {
     themes::ExtraColors extras=store.CurrentExtras();

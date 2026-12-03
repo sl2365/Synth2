@@ -219,8 +219,13 @@ void OxoSynth2Controller::PerformEdit(int id, int32_t value) {
 void OxoSynth2Controller::PatchNameChanged(const std::string &name) {
     if (Vst::IMessage *message = allocateMessage()) {
         message->setMessageID("OxoPatchName");
-        if (Vst::IAttributeList *attributes = message->getAttributes())
+        if (Vst::IAttributeList *attributes = message->getAttributes()) {
             attributes->setBinary("name", name.data(), uint32(name.size()));
+#if defined(_WIN32)
+            const auto &colour=PatchColour();
+            attributes->setBinary("colour",colour.data(),uint32(colour.size()));
+#endif
+        }
         sendMessage(message);
         message->release();
     }

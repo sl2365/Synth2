@@ -72,6 +72,15 @@ public:
     s2::PatchManager &Library() { return library_; }
 
     const std::string &PatchName() const { return patchName_; }
+#if defined(_WIN32)
+    const std::string &PatchColour() const { return patchColor_; }
+    // Colour-only metadata change; no parameter edits, load, or reset.
+    void SetPatchColour(const std::string &colour) {
+        if(patchColor_==colour)return;
+        patchColor_=colour;
+        PatchNameChanged(patchName_);
+    }
+#endif
     int32_t PatchSerial() const { return serial_; }
 
     void SetPatchName(const std::string &name) {

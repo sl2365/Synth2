@@ -1,12 +1,13 @@
 #pragma once
 
-// Windows saved themes: only individual Themes/<name>.json files.
+// Windows saved themes: only individual Themes/[folder/]<name>.json files.
 // Current unsaved colours/preferences are stored in theme_current.json;
 // this code never reads, writes, imports or deletes themes.json.
 // File-safety helpers are cross-platform for standalone regression tests.
 
 #include "EditorCore/Themes.hpp"
 #include "WindowsVoiceGrid.hpp"
+#include "WindowsThemePaths.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -38,16 +39,6 @@ inline bool SameName(std::string_view a, std::string_view b) {
     return true;
 }
 
-// Saved files are independent of factory presets. Never discard a file
-// just because it has the same name and base palette as a factory theme:
-// its six Windows-specific colours may still be different.
-inline std::vector<Entry> List(const fs::path &folder) {
-    std::vector<Entry> out;
-    for (auto &named : themes::LoadFolder(folder))
-        out.push_back({std::move(named), true});
-    return out;
-}
-
 // Windows filename rules; reject invalid names instead of silently changing
 // them (which could overwrite an unrelated existing theme file).
 inline std::string SafeName(std::string name) {
@@ -67,26 +58,79 @@ inline std::string SafeName(std::string name) {
     return name;
 }
 
+// A key is a relative UTF-8 path without the .json extension. Keep folder
+// identity separate from the display label and reject traversal/absolute paths.
+inline std::string SafeKey(std::string key) {
+    std::replace(key.begin(),key.end(),'\\','/');
+    size_t start=0, depth=0;
+    std::string result;
+    while(true) {
+        const auto slash=key.find('/',start);
+        const auto raw=key.substr(start,slash-start);
+        const auto part=SafeName(raw);
+        // Preserve the exact existing folder spelling; only trim the leaf
+        // as the original Save dialog did.
+        if(part.empty()||(slash!=std::string::npos&&part!=raw))return {};
+        if(!result.empty())result+='/';
+        result+=part;
+        if(slash==std::string::npos)return result;
+        if(++depth>winthemepaths::MaxDepth)return {};
+        start=slash+1;
+    }
+}
+inline bool ResolveKey(const fs::path& root,const std::string& key,fs::path& folder,std::string& leaf) {
+    if(key.empty() || SafeKey(key)!=key)return false;
+    folder=root;
+    size_t start=0;
+    while(true) {
+        const auto slash=key.find('/',start);
+        const auto part=key.substr(start,slash-start);
+        if(slash==std::string::npos){leaf=part;return true;}
+        folder/=fs::path(std::u8string(part.begin(),part.end()));
+        if(!winthemepaths::Plain(folder,true))return false;
+        start=slash+1;
+    }
+}
+// Preserve independent user files, even when their palette/name matches a
+// factory theme. List nested files under their full relative keys.
+inline std::vector<Entry> List(const fs::path &root) {
+    std::vector<Entry> out;
+    for(const auto& file:winthemepaths::Files(root)) {
+        auto relative=file.lexically_relative(root);relative.replace_extension();
+        const auto key=winthemepaths::Utf8(relative);
+        if(key.empty()||SafeKey(key)!=key)continue;
+        std::error_code ec;
+        if(fs::file_size(file,ec)>64*1024||ec)continue;
+        json::Value source;
+        if(winvoice::ReadJson(file,source))out.push_back({{key,themes::FromHexMap(source)},true});
+    }
+    return out;
+}
+
 // Resolves an existing spelling, including .JSON and ASCII case differences.
 // Do not take an arbitrary first match if a case-sensitive filesystem has
 // two conflicting files; refuse to replace or delete either one.
-inline fs::path ExistingFile(const fs::path &folder, const std::string &name, bool &ambiguous) {
+inline fs::path ExistingLeaf(const fs::path &folder, const std::string &name, bool &ambiguous) {
     ambiguous = false;
     fs::path found;
     std::error_code ec;
     for (fs::directory_iterator it(folder, fs::directory_options::skip_permission_denied, ec), end;
          !ec && it != end; it.increment(ec)) {
         const auto path = it->path();
-        std::string ext = path.extension().string();
-        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-        if (ext != ".json") continue;
+        if (!winthemepaths::JsonExtension(path)) continue;
         const auto stem = path.stem().u8string();
         if (!SameName(std::string(stem.begin(), stem.end()), name)) continue;
-        if (!found.empty()) { ambiguous = true; return {}; }
+        if (!found.empty() || !winthemepaths::Plain(path,false)) { ambiguous = true; return {}; }
         found = path;
     }
     if (ec) ambiguous = true;
     return found;
+}
+
+inline fs::path ExistingFile(const fs::path& root,const std::string& key,bool& ambiguous) {
+    fs::path folder;std::string leaf;
+    if(!ResolveKey(root,key,folder,leaf)){ambiguous=true;return {};}
+    return ExistingLeaf(folder,leaf,ambiguous);
 }
 
 inline fs::path UnusedBackup(const fs::path &file, std::string_view suffix) {
@@ -99,22 +143,23 @@ inline fs::path UnusedBackup(const fs::path &file, std::string_view suffix) {
     return {};
 }
 
-// Save always writes a complete 19-colour flat map. On replacing an existing
+// Save always writes a complete colour flat map. On replacing an existing
 // file, make a uniquely named backup first. Keep the old file if any step
 // fails.
-inline bool Save(const fs::path &folder, std::string name, const themes::Palette &palette,
+inline bool Save(const fs::path &root, std::string name, const themes::Palette &palette,
                  const winvoice::Palette &voice) {
-    name = SafeName(std::move(name));
-    if (name.empty()) return false;
+    name = SafeKey(std::move(name));
+    fs::path folder;std::string leaf;
+    if (!ResolveKey(root,name,folder,leaf)) return false;
     std::error_code ec;
-    fs::create_directories(folder, ec);
+    fs::create_directories(root, ec);
     if (ec) return false;
     bool ambiguous = false;
-    fs::path target = ExistingFile(folder, name, ambiguous);
+    fs::path target = ExistingLeaf(folder, leaf, ambiguous);
     if (ambiguous) return false;
     const bool replacing = !target.empty();
     if (!replacing) {
-        const std::u8string utf8(name.begin(), name.end());
+        const std::u8string utf8(leaf.begin(), leaf.end());
         target = folder / fs::path(utf8 + u8".json");
     }
     themes::ExtraColors extras;
@@ -160,7 +205,7 @@ inline bool Save(const fs::path &folder, std::string name, const themes::Palette
 
 // Delete archives the original file rather than destroying it.
 inline bool Archive(const fs::path &folder, const std::string &name) {
-    if (SafeName(name) != name) return false;
+    if (name.empty() || SafeKey(name) != name) return false;
     bool ambiguous = false;
     const fs::path source = ExistingFile(folder, name, ambiguous);
     if (ambiguous || source.empty()) return false;
@@ -187,5 +232,71 @@ inline winvoice::Palette VoiceForFile(const fs::path &folder, const std::string 
         winvoice::ReadExtras(source, palette);
     return palette;
 }
+
+// A menu tree contains labels and indices into the original choices, never
+// renumbered file names. Factory and user choices remain separate.
+struct MenuFolder {
+    std::string name;
+    std::vector<MenuFolder> folders;
+    std::vector<size_t> leaves;
+};
+inline MenuFolder UserTree(const std::vector<themes::Named>& choices,size_t first) {
+    MenuFolder root;
+    for(size_t i=first;i<choices.size();++i) {
+        const auto& key=choices[i].name;
+        auto* node=&root;
+        size_t start=0;
+        for(auto slash=key.find('/');slash!=std::string::npos;slash=key.find('/',start)) {
+            const auto name=key.substr(start,slash-start);
+            auto it=std::find_if(node->folders.begin(),node->folders.end(),[&](const auto& folder){return folder.name==name;});
+            if(it==node->folders.end()){node->folders.push_back({name,{},{}});it=std::prev(node->folders.end());}
+            node=&*it;start=slash+1;
+        }
+        node->leaves.push_back(i);
+    }
+    return root;
+}
+inline std::string LeafLabel(const std::string& key) {
+    const auto slash=key.find_last_of('/');
+    return slash==std::string::npos?key:key.substr(slash+1);
+}
+#if defined(_WIN32)
+inline std::wstring MenuLabel(const std::string& utf8) {
+    const int n=MultiByteToWideChar(CP_UTF8,0,utf8.data(),int(utf8.size()),nullptr,0);
+    if(n<=0)return L"?";
+    std::wstring wide(size_t(n),L'\0'),result;
+    MultiByteToWideChar(CP_UTF8,0,utf8.data(),int(utf8.size()),wide.data(),n);
+    for(auto c:wide){result+=c;if(c==L'&')result+=c;}
+    return result;
+}
+inline void AppendThemeLeaf(HMENU menu,const std::string& name,UINT command,bool checked) {
+    const auto label=MenuLabel(name);
+    AppendMenuW(menu,MF_STRING|(checked?MF_CHECKED:0),command,label.c_str());
+}
+inline void AppendUserTree(HMENU menu,const MenuFolder& tree,const std::vector<themes::Named>& choices,
+                           UINT first,int active,bool root) {
+    for(const auto& folder:tree.folders) {
+        HMENU sub=CreatePopupMenu();if(!sub)continue;
+        AppendUserTree(sub,folder,choices,first,active,false);
+        const auto label=MenuLabel(root&&SameName(folder.name,"Factory")?folder.name+" (user)":folder.name);
+        if(!AppendMenuW(menu,MF_POPUP,UINT_PTR(sub),label.c_str()))DestroyMenu(sub);
+    }
+    if(!tree.folders.empty()&&!tree.leaves.empty())AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    for(auto i:tree.leaves)AppendThemeLeaf(menu,LeafLabel(choices[i].name),first+UINT(i),int(i)==active);
+}
+inline void AppendChoices(HMENU menu,const std::vector<themes::Named>& choices,UINT first,int active=-1) {
+    if(!menu)return;
+    const size_t factoryCount=themes::Factory().size();
+    HMENU factory=CreatePopupMenu();
+    if(factory){
+        for(size_t i=0;i<factoryCount;++i)AppendThemeLeaf(factory,choices[i].name+(i==0?" (default)":""),first+UINT(i),int(i)==active);
+        if(!AppendMenuW(menu,MF_POPUP,UINT_PTR(factory),L"Factory"))DestroyMenu(factory);
+    }
+    if(choices.size()>factoryCount){
+        AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+        AppendUserTree(menu,UserTree(choices,factoryCount),choices,first,active,true);
+    }
+}
+#endif
 
 } // namespace oxo::winthemefiles

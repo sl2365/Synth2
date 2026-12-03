@@ -64,6 +64,10 @@ tresult PLUGIN_API OxoSynth2Processor::notify(Vst::IMessage *message) {
         if (message->getAttributes() && message->getAttributes()->getBinary("name", data, size) == kResultOk) {
             std::lock_guard<std::mutex> lock(nameMutex_);
             name_.assign(static_cast<const char *>(data), size);
+#if defined(_WIN32)
+            if(message->getAttributes()->getBinary("colour",data,size)==kResultOk && size<=256)
+                color_.assign(static_cast<const char *>(data),size);
+#endif
         }
         return kResultOk;
     }

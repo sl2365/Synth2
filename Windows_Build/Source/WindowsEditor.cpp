@@ -8,6 +8,7 @@
 #include "EditorCore/UpdateCheck.hpp"
 #include "WindowsZoomSettings.hpp"
 #include "WindowsThemeEditor.hpp"
+#include "WindowsPresetColours.hpp"
 #include "WindowsPrompt.hpp"
 #include "WindowsManualPaths.hpp"
 #include "WindowsPresetSlotOrder.hpp"
@@ -185,7 +186,7 @@ INT_PTR CALLBACK AboutDialogProc(HWND dialog,UINT msg,WPARAM wp,LPARAM lp) {
     return FALSE;
 }
 // Theme.lcdText (Shared/SynthControls.swift): fixed browser / LCD text.
-constexpr int kLcdText=0xE0FFFF;
+
 // Regions redrawn on their own (design coordinates).
 const RectF kLcdRect(50,484,432,70), kGridRect(548,505,216,28), kBrowserRect(6,34,758,444);
 
@@ -367,7 +368,7 @@ void darkButton(Graphics& g, Color face, float x,float y,float w,float h, bool h
     Pen edge(Color(170,0,0,0),1.f); // Identical outline when hovered.
     g.DrawPath(&edge,&path);
 }
-// Named custom themes live only in Synth2_Data/Themes/*.json.
+// Named custom themes live in Synth2_Data/Themes and its subfolders.
 // The independent theme_current.json remembers unsaved live colours and
 // preferences between instances. themes.json is never accessed by Windows.
 struct SharedThemes {
@@ -501,6 +502,9 @@ void WindowsEditor::attachedToParent() {
     if(hooks_.startLibraryScan) hooks_.startLibraryScan(hooks_.ctx);
 }
 void WindowsEditor::removedFromParent() {
+    closeParameterMenu();
+    if(themeEditor_)themeEditor_->Close();
+    if(presetColourEditor_)presetColourEditor_->Close();
     restoreZoomPending_=false;
     rememberNextSize_=false;
     updateCheck_.Cancel(); // no answer for a closed editor, no thread left behind
@@ -1338,7 +1342,7 @@ void WindowsEditor::radio(int id,float sx,float sy,float x,float y,std::vector<s
         const float px=sx+x+(horizontal ? (i-(n-1)/2.f)*step : 0.f);
         const float py=sy+y+(horizontal ? 0.f : (i-(n-1)/2.f)*step);
         const bool iconOnly=(id==41 || id==46);
-        // Original SwiftUI filter selector centre: x=196 in its section.
+        // Filter selector centre: x=194 in its factory section.
         // LED and label remain inside the 218px panel, not over the button.
         if(id==14) {
             addControl({Kind::Radio,id,first+i,px-22.f,py-6.f,
@@ -1461,8 +1465,9 @@ void WindowsEditor::constructLayout() {
     // Align Filter type with the upper Amount knob, shifting its LED list as one group.
     button(14,L"type",Kind::Cycle,fx,fy,196,44,36);
     // Factory Filter Type LEDs: six rows at the original 14px spacing.
+    // Shift the aligned list left 2px for clearance at the right panel edge.
     // Keep LP12 below the Type button; existing custom layouts are loaded separately.
-    radio(14,fx,fy,196,92,{L"LP12",L"LP24",L"HP12",L"BP12",L"LPDL"},0);
+    radio(14,fx,fy,194,92,{L"LP12",L"LP24",L"HP12",L"BP12",L"LPDL"},0);
     // Bottom Filter knobs align with the Oscillator Phase / Tune row.
     knob(19,L"frq",fx,fy,20,117);knob(20,L"res",fx,fy,52,117);
     knob(23,L"sat",fx,fy,84,117);knob(22,L"trk",fx,fy,116,117);
@@ -1517,7 +1522,7 @@ void WindowsEditor::constructLayout() {
     addControl({Kind::Radio,31,5,arx+25.f,ary+107.f,80.f,12.f,L"as played"});
     // Append instead of inserting: every existing control index in layout.json stays stable.
     useSection(SectionId::Filter);
-    addControl({Kind::Radio,14,5,fx+174.f,fy+128.f,44.f,12.f,L"Notch",0});
+    addControl({Kind::Radio,14,5,fx+172.f,fy+128.f,44.f,12.f,L"Notch",0});
 }
 
 // SynthModel.applyTheme / setThemeColor: this instance wears it (session),
@@ -1556,21 +1561,18 @@ void WindowsEditor::setPresetTextColours(bool enabled) {
         return;
     }
     presetTextColours_=enabled;
-    invalidate(kBrowserRect);
+    repaint();
 }
 
 void WindowsEditor::setVoiceGrid(const winvoice::Palette& palette) {
     if(voiceGrid_==palette)return;
-    if(!winvoice::Save(sharedThemes().store,palette)) {
-        MessageBoxW(window_,L"Unable to save Windows theme colours. Existing settings were preserved.",
-                    L"Theme settings",MB_OK|MB_ICONWARNING);
-        return;
-    }
+    // Continuous colour dragging must not write the JSON file for each mouse event.
     voiceGrid_=palette;
+    sharedThemes().remember(theme_,&voiceGrid_);
     activeThemeFile_.clear(); // no longer the exact saved file once modified
     // Do not refresh the live hex editor while a user is typing.
-    invalidate(kGridRect);
-    invalidate(kBrowserRect); // apply Browser Selection to both lists immediately
+    staticDirty_=true;
+    repaint(); // also repaint Write, Version, and the main preset name
 }
 void WindowsEditor::syncTheme() {
     const auto restored=hooks_.themeText ? themes::FromStateText(hooks_.themeText(hooks_.ctx)) : std::nullopt;
@@ -1587,23 +1589,20 @@ void WindowsEditor::syncTheme() {
     staticDirty_=true;
     repaint();
 }
-// LogoMenu's theme column: built-in themes followed by individual files.
+// Shared folder menu: factory themes in their own submenu; user choices
+// retain their full relative file keys regardless of displayed leaf label.
 void WindowsEditor::appendThemes(HMENU menu,std::vector<themes::Named>& picks) const {
     picks=themes::Factory();
     const size_t factoryCount=picks.size();
     for(const auto& entry:sharedThemes().userThemes()) picks.push_back(entry.theme);
-    bool checked=false;
+    int active=-1;
     for(size_t i=0;i<picks.size();++i) {
-        if(i==factoryCount) AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
         const bool file=i>=factoryCount;
-        const bool active=!checked && picks[i].palette==theme_ &&
+        if(picks[i].palette==theme_ &&
             ((file && winthemefiles::SameName(picks[i].name,activeThemeFile_)) ||
-             (!file && activeThemeFile_.empty()));
-        checked=checked || active;
-        std::wstring name=toWide(picks[i].name.c_str());
-        if(i==0) name+=L" (default)";
-        AppendMenuW(menu,MF_STRING|(active?MF_CHECKED:0),UINT_PTR(kThemeCommand+int(i)),name.c_str());
+             (!file && activeThemeFile_.empty()))) {active=int(i);break;}
     }
+    winthemefiles::AppendChoices(menu,picks,kThemeCommand,active);
 }
 bool WindowsEditor::pickTheme(int command,const std::vector<themes::Named>& picks) {
     const int index=command-kThemeCommand;
@@ -1619,17 +1618,20 @@ bool WindowsEditor::pickTheme(int command,const std::vector<themes::Named>& pick
 // the DYNAMIC parts (knob pointers, LEDs, values, waves, badges, LCD texts,
 // voice grid, hover, browser), only where the window is invalid.
 void WindowsEditor::text(Graphics& g,const std::wstring& s,float x,float y,float w,float h,float size,
-                         Color c,bool,bool centred,bool mono) {
+                         Color c,bool,bool centred,bool mono,bool centreInkVertically) {
     if(s.empty() || w<=2.f || h<=1.f || !textCache_ || !visible(RectF(x,y,w,h))) return;
     // Font size is chosen by the control, NEVER reduced to fit the string.
     const float fontSize=size<13.f ? std::max(10.8f,size*1.08f) : size;
     const auto& shape=textCache_->get(s,fontSize,w-2.f,mono);
     if(!shape.path) return;
     const float left=centred ? x+(w-shape.ink.Width)*.5f : x+1.f;
-    const float top=y+(h-shape.refH)*.5f;
+    // Button captions are centred by their actual visible glyph bounds.
+    // Other text retains its shared reference baseline.
+    const float top=y+(h-(centreInkVertically?shape.ink.Height:shape.refH))*.5f;
+    const float referenceY=centreInkVertically?shape.ink.Y:shape.refY;
     const GraphicsState saved=g.Save();
     g.SetClip(RectF(x,y,w,h),CombineModeIntersect);
-    g.TranslateTransform(left-shape.ink.X,top-shape.refY);
+    g.TranslateTransform(left-shape.ink.X,top-referenceY);
     SolidBrush brush(c);
     g.FillPath(&brush,shape.path.get());
     g.Restore(saved);
@@ -1785,10 +1787,10 @@ RectF WindowsEditor::chromeRect(int id) {
 void WindowsEditor::drawChrome(Graphics& g,int id,bool hovered) {
     const auto& p=colors_;
     const RectF r=chromeRect(id);
-    const Color face=id==5 ? rgb(0xB81715) : p[kButton];
+    const Color face=id==5 ? rgb(int(voiceGrid_[winvoice::WriteButton])) : p[kButton];
     darkButton(g,face,r.X,r.Y,r.Width,r.Height,hovered);
     if(id==3 || id==4) {
-        text(g,id==3?L"<":L">",r.X+1,r.Y,r.Width-3,r.Height,13,rgb(0xFFFFFF),true,true);
+        text(g,id==3?L"<":L">",r.X+1,r.Y,r.Width-3,r.Height,13,rgb(0xFFFFFF),true,true,false,true);
     } else if(id==17) {
         // Reload glyph: open at the top, with a two-stroke arrowhead.
         // Keep both strokes separate and readable at 100% zoom.
@@ -1802,9 +1804,9 @@ void WindowsEditor::drawChrome(Graphics& g,int id,bool hovered) {
         g.DrawLine(&arrow,tip,PointF(cx-2.2f,cy-.4f));  // inner arrowhead stroke
     } else if(id==16) {
         const int percent=int(std::lround(100.f*float(rect.getWidth())/kDesignWidth));
-        text(g,L"Zoom "+std::to_wstring(percent)+L"%",r.X,r.Y,r.Width,r.Height,10,rgb(0xFFFFFF),true,true);
+        text(g,L"Zoom "+std::to_wstring(percent)+L"%",r.X,r.Y,r.Width,r.Height,10,rgb(0xFFFFFF),true,true,false,true);
     } else {
-        text(g,id==5?L"write":L"menu",r.X,r.Y,r.Width,r.Height,11,rgb(0xFFFFFF),true,true);
+        text(g,id==5?L"write":L"menu",r.X,r.Y,r.Width,r.Height,11,rgb(0xFFFFFF),true,true,false,true);
     }
 }
 
@@ -1845,8 +1847,8 @@ void WindowsEditor::drawControlStatic(Graphics& g,const Control& c) {
     case Kind::Cycle:
         darkButton(g,p[kButton],c.x,c.y,c.w,c.h);
         text(g,c.label,c.x+(c.kind==Kind::Toggle?12.f:0.f),
-             c.y+(c.label==L"ON"?1.5f:0.f),
-             c.w-(c.kind==Kind::Toggle?14.f:0.f),c.h,10.5f,rgb(0xE8E8E8),true,true);
+             c.y,
+             c.w-(c.kind==Kind::Toggle?14.f:0.f),c.h,10.5f,rgb(0xE8E8E8),true,true,false,true);
         return;
     case Kind::Display: {
         LinearGradientBrush lcd(PointF(c.x,c.y),PointF(c.x,c.y+c.h),p[kDisplayTop],p[kDisplayBottom]);
@@ -1906,8 +1908,8 @@ void WindowsEditor::drawControlDynamic(Graphics& g,const Control& c,bool hovered
         if(hovered) {
             darkButton(g,p[kButton],c.x,c.y,c.w,c.h,true);
             text(g,c.label,c.x+(c.kind==Kind::Toggle?12.f:0.f),
-                 c.y+(c.label==L"ON"?1.5f:0.f),
-                 c.w-(c.kind==Kind::Toggle?14.f:0.f),c.h,10.5f,rgb(0xE8E8E8),true,true);
+                 c.y,
+                 c.w-(c.kind==Kind::Toggle?14.f:0.f),c.h,10.5f,rgb(0xE8E8E8),true,true,false,true);
         }
         if(c.kind==Kind::Toggle) {
             const bool on=value(c.id)!=0;
@@ -1952,16 +1954,17 @@ void WindowsEditor::drawWave(Graphics& g,const Control& c) {
     }
     roundedFill(g,waveFace,c.x,c.y,c.w,c.h,2.f);
     roundedOutline(g,Color(170,0,0,0),c.x,c.y,c.w,c.h,2.f);
-    // Slightly stronger strokes, while preserving the original shape paths.
-    Pen pen(on ? rgb(0x101719) : rgb(0xDDDDDD),1.7f);
-    pen.SetStartCap(LineCapRound);pen.SetEndCap(LineCapRound);
-    pen.SetLineJoin(LineJoinRound);
-    const float x=c.x+4,y=c.y+3.5f,w=c.w-8,h=c.h-7;
     int shape=c.symbol;
     if(c.id==42 || c.id==47) {
         constexpr int cycleShapes[]={6,3,5,7,8,0};
         shape=cycleShapes[std::clamp(value(c.id),0,5)];
     }
+    drawWaveIcon(g,shape,c.x+4,c.y+3.5f,c.w-8,c.h-7,on ? rgb(0x101719) : rgb(0xDDDDDD));
+}
+void WindowsEditor::drawWaveIcon(Graphics& g,int shape,float x,float y,float w,float h,const Color& ink) {
+    Pen pen(ink,1.7f);
+    pen.SetStartCap(LineCapRound);pen.SetEndCap(LineCapRound);
+    pen.SetLineJoin(LineJoinRound);
     switch(shape) {
         case 0: { // sine
             PointF pts[25];
@@ -2025,7 +2028,7 @@ void WindowsEditor::drawStatic(Graphics& g) {
     const float boxWidth=std::clamp(ink+20.f,168.f,400.f);
     versionLeft_=761.f-boxWidth;
     // Same 3-pixel corner radius as the GUI buttons.
-    roundedFill(g,rgb(0xAD0F0C),versionLeft_,5,boxWidth,20,3.f);
+    roundedFill(g,rgb(int(voiceGrid_[winvoice::VersionDisplay])),versionLeft_,5,boxWidth,20,3.f);
     roundedOutline(g,rgb(0x101010),versionLeft_,5,boxWidth,20,3.f);
     text(g,version,versionLeft_+3,6,boxWidth-6,18,10,rgb(0xFFFFFF),true,true);
     for(const auto& sec:sectionLayouts_) {
@@ -2085,7 +2088,7 @@ void WindowsEditor::drawDynamic(Graphics& g) {
         wchar_t formattedNumber[16];
         if(prefix) std::swprintf(formattedNumber,16,L"%03d: ",prefix);
         else std::wcscpy(formattedNumber,L"---: ");
-        text(g,std::wstring(formattedNumber)+patchName(),60,489,330,25,17,rgb(0xDFFAFF),true,false,true);
+        text(g,std::wstring(formattedNumber)+patchName(),60,489,330,25,17,presetNameInk(loadedBank,loadedSlot),true,false,true);
         std::wstring second=flashText_;
         if(second.empty()) {
             if(loadedBank>=0 && loadedBank<int(banks_.size())) {
@@ -2130,7 +2133,7 @@ void WindowsEditor::drawDynamic(Graphics& g) {
         }
     } else {
         darkButton(g,rgb(0xA30D0D),558,488,186,24,hoveredChrome_==8);
-        text(g,L"Exit MIDI Learn",558,488,186,24,11,rgb(0xFFFFFF),true,true);
+        text(g,L"Exit MIDI Learn",558,488,186,24,11,rgb(0xFFFFFF),true,true,false,true);
         text(g,L"Select a control, then move a MIDI CC",548,518,206,20,9,p[kLabel],true,true);
     }
     if(browser_ && visible(kBrowserRect)) drawBrowser(g);
@@ -2140,7 +2143,7 @@ void WindowsEditor::drawDynamic(Graphics& g) {
         GraphicsPath box;roundedPath(box,r.X,r.Y,r.Width,r.Height,2.f);
         SolidBrush face(Color(230,p[themes::kDisplayTop].GetR(),p[themes::kDisplayTop].GetG(),p[themes::kDisplayTop].GetB()));
         g.FillPath(&face,&box);
-        text(g,press_.label,r.X+3,r.Y,r.Width-6,r.Height,10.2f,rgb(kLcdText),false,false,true);
+        text(g,press_.label,r.X+3,r.Y,r.Width-6,r.Height,10.2f,rgb(int(voiceGrid_[winvoice::PresetName])),false,false,true);
     }
 }
 
@@ -2180,7 +2183,7 @@ void WindowsEditor::refreshBanks() {
     libraryRoot_=std::move(libraryRoot);
     banks_=std::move(scanned);
     for(auto& b:banks_) {
-        b.slotColors.assign(b.slots.size(),0); // lazy preset colour cache
+        b.slotColors.assign(b.slots.size(),winpresetcolour::kUnread); // lazy preset colour cache
         b.wideName=toWide(b.name.c_str());
         rebuildSlotOrder(b);
     }
@@ -2447,7 +2450,7 @@ int WindowsEditor::slotAt(float x,float y) const {
 // Elsewhere in the browser: no menu.
 bool WindowsEditor::showLibraryMenu(float x,float y,int screenX,int screenY) {
     if(!browser_ || !kBrowserRect.Contains(x,y)) return false;
-    enum {kExport=1,kReveal,kDeleteBank,kDelete,kGoToBank,kSortName,kSortNumber};
+    enum {kExport=1,kReveal,kDeleteBank,kDelete,kGoToBank,kSortName,kSortNumber,kSetColour};
     // What the menu acts on, taken NOW: the menu and the message boxes are
     // modal loops in which the timer still runs, and a background scan
     // landing meanwhile renumbers the banks.
@@ -2481,10 +2484,15 @@ bool WindowsEditor::showLibraryMenu(float x,float y,int screenX,int screenY) {
             int sourceBank=-1,sourceSlot=-1;
             const bool available=resolveFavourite(favouriteOrigin,sourceBank,sourceSlot);
             AppendMenuW(menu,MF_STRING|(available?0:MF_GRAYED),kGoToBank,L"Go to bank");
+            if(available && !banks_[size_t(sourceBank)].readOnly && hooks_.slotPath) {
+                const char* path=hooks_.slotPath(hooks_.ctx,sourceBank,sourceSlot);
+                if(path && *path) {slotFile=path;slotLabel=slotText(sourceBank,sourceSlot);
+                    AppendMenuW(menu,MF_STRING,kSetColour,L"Set Colour...");}
+            }
         } else if(b>=0 && b<int(banks_.size()) &&
                   s<int(banks_[size_t(b)].slots.size()) &&
                   !banks_[size_t(b)].slots[size_t(s)].empty() && hooks_.slotPath) {
-            slotFile=hooks_.slotPath(hooks_.ctx,b,s);
+            if(const char* path=hooks_.slotPath(hooks_.ctx,b,s))slotFile=path;
             source=banks_[size_t(b)].source;
             slotFavouriteBank=bankKey(b);slotFavouriteNumber=s;
             slotLabel=slotText(b,s);
@@ -2496,6 +2504,7 @@ bool WindowsEditor::showLibraryMenu(float x,float y,int screenX,int screenY) {
             }
             AppendMenuW(menu,MF_STRING,kReveal,L"Show in Explorer");
             if(!banks_[size_t(b)].readOnly) {
+                if(!writing_ && !slotFile.empty())AppendMenuW(menu,MF_STRING,kSetColour,L"Set Colour...");
                 AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
                 AppendMenuW(menu,MF_STRING,kDelete,L"Delete");
             }
@@ -2544,6 +2553,9 @@ bool WindowsEditor::showLibraryMenu(float x,float y,int screenX,int screenY) {
         scrollSlotIntoView(bank,slot);
         break;
     }
+    case kSetColour:
+        if(!slotFile.empty())showPresetColourEditor(slotFile,slotLabel);
+        break;
     case kReveal:
         revealInExplorer(slotFile.empty() ? source : slotFile);
         break;
@@ -2726,7 +2738,7 @@ void WindowsEditor::drawBrowser(Graphics& g) {
     const Color selectionFill=rgb(int(voiceGrid_[4]));
     const int luminance=(299*selectionFill.GetR()+587*selectionFill.GetG()+114*selectionFill.GetB())/1000;
     const Color selectionInk=luminance<140 ? rgb(0xFFFFFF) : rgb(0x101010);
-    const Color nameInk=rgb(kLcdText);
+    const Color nameInk=rgb(int(voiceGrid_[winvoice::PresetName]));
     const Color emptyInk=blend(browserBackground,nameInk,.3f);
     // Numbering is warm yellow on dark rows and dark gold on pale selections.
     // Keep the bank/preset names in their existing theme colours.
@@ -2736,45 +2748,6 @@ void WindowsEditor::drawBrowser(Graphics& g) {
     // Read only visible preset headers, once per slot per library refresh.
     // Files may be nested; the host provides their actual path, not an
     // assumed Presets/bank/NNN.sy1 path. Unknown colours keep theme ink.
-    const auto presetInk=[&](int bank,int slot)->Color {
-        if(!presetTextColours_)return nameInk;
-        if(bank<0 || bank>=int(banks_.size()) || slot<0 ||
-           slot>=int(banks_[size_t(bank)].slotColors.size())) return nameInk;
-        auto& cache=banks_[size_t(bank)].slotColors[size_t(slot)];
-        if(cache==0) {
-            cache=1; // default; also covers unreadable files
-            if(hooks_.slotPath) {
-                const char* raw=hooks_.slotPath(hooks_.ctx,bank,slot);
-                if(raw && *raw) {
-                    std::ifstream file(std::filesystem::u8path(raw),std::ios::binary);
-                    std::string line;
-                    for(int n=0;n<5 && std::getline(file,line);++n) {
-                        if(line.rfind("color=",0)!=0) continue;
-                        while(!line.empty() && (line.back()=='\r' || line.back()==' ')) line.pop_back();
-                        const std::string value=line.substr(6);
-                        if(value=="red") cache=2;
-                        else if(value=="blue") cache=3;
-                        else if(value=="purple") cache=4;
-                        else if(value=="green") cache=5;
-                        else if(value=="cyan") cache=6;
-                        else if(value=="magenta") cache=7;
-                        else if(value=="yellow") cache=8;
-                        break;
-                    }
-                }
-            }
-        }
-        switch(cache) {
-            case 2:return rgb(0xFF7777); // red
-            case 3:return rgb(0x7FB8FF); // blue
-            case 4:return rgb(0xC49BFA); // purple
-            case 5:return rgb(0x56E496); // green
-            case 6:return rgb(0x64E6E6); // cyan
-            case 7:return rgb(0xFF80DA); // magenta
-            case 8:return rgb(0xF4A340); // preset yellow: distinct orange-amber from the yellow slot numbers
-            default:return nameInk;       // default / unknown
-        }
-    };
     const float x=6,y=34,w=758,h=444;
     fill(g,p[kPanel],x,y,w,h);
     stroke(g,p[kHeader],x,y,w,h,1.5f);
@@ -2782,21 +2755,21 @@ void WindowsEditor::drawBrowser(Graphics& g) {
     text(g,writing_?L"Write patch":L"Banks",x+7,y+2,135,24,12,p[kHeaderText],true);
     if(writing_) {
         darkButton(g,p[kButton],514,38,84,20,hoveredChrome_==9);
-        text(g,L"Write patch",514,38,84,20,10,rgb(0xFFFFFF),true,true);
+        text(g,L"Write patch",514,38,84,20,10,rgb(0xFFFFFF),true,true,false,true);
         darkButton(g,p[kButton],604,38,74,20,hoveredChrome_==10);
-        text(g,L"New bank...",604,38,74,20,10,rgb(0xFFFFFF),true,true);
+        text(g,L"New bank...",604,38,74,20,10,rgb(0xFFFFFF),true,true,false,true);
     } else {
         darkButton(g,p[kButton],348,38,76,20,hoveredChrome_==15);
-        text(g,L"Favourite",348,38,76,20,10,rgb(0xFFFFFF),true,true);
+        text(g,L"Favourite",348,38,76,20,10,rgb(0xFFFFFF),true,true,false,true);
         darkButton(g,p[kButton],430,38,66,20,hoveredChrome_==11);
-        text(g,L"Import...",430,38,66,20,10,rgb(0xFFFFFF),true,true);
+        text(g,L"Import...",430,38,66,20,10,rgb(0xFFFFFF),true,true,false,true);
         darkButton(g,p[kButton],502,38,112,20,hoveredChrome_==12);
-        text(g,L"Library folder",502,38,112,20,10,rgb(0xFFFFFF),true,true);
+        text(g,L"Library folder",502,38,112,20,10,rgb(0xFFFFFF),true,true,false,true);
         darkButton(g,p[kButton],620,38,60,20,hoveredChrome_==13);
-        text(g,L"Refresh",620,38,60,20,10,rgb(0xFFFFFF),true,true);
+        text(g,L"Refresh",620,38,60,20,10,rgb(0xFFFFFF),true,true,false,true);
     }
     darkButton(g,p[kButton],690,38,64,20,hoveredChrome_==14);
-    text(g,L"Close",690,38,64,20,10,rgb(0xFFFFFF),true,true);
+    text(g,L"Close",690,38,64,20,10,rgb(0xFFFFFF),true,true,false,true);
     fill(g,browserBackground,x+1,y+28,190,h-30);
     fill(g,browserBackground,x+191,y+28,w-192,h-30);
     stroke(g,p[kHeader],x+190,y+28,1,h-30);
@@ -2878,7 +2851,7 @@ void WindowsEditor::drawBrowser(Graphics& g) {
             const Color labelInk=selected?selectionInk:
                 !valid?(favouriteView?rgb(0xB07777):emptyInk):
                 !presetTextColours_ && favourited ? rgb(0x56E496) :
-                presetInk(actualBank,actualSlot);
+                presetNameInk(actualBank,actualSlot);
             text(g,toWide(label.c_str()),x0+39,y0,93.f,18,10.2f,
                  labelInk,false,false,true);
             if(realSlot==dropSlot_) roundedOutline(g,p[kDisplayText],x0+.75f,y0+.75f,width-1.5f,16.5f,2.f,1.5f); // move target
@@ -2996,6 +2969,18 @@ void WindowsEditor::commitWrite() {
 // (nearest patch), Return / Enter close; in the write dialog Return /
 // Enter write. With Ctrl / Alt / Win held: the host's. False = not ours.
 bool WindowsEditor::keyDown(UINT key) {
+    if(parameterMenuId_>=0){
+        if(key==VK_ESCAPE){closeParameterMenu();return true;}
+        if(key==VK_RETURN || key==VK_SPACE){
+            if(parameterMenuHover_>=0){const int id=parameterMenuId_,v=parameterMenuItems_[size_t(parameterMenuHover_)].value;closeParameterMenu();setValueOnce(id,v);}
+            return true;
+        }
+        if(key==VK_UP || key==VK_DOWN || key==VK_LEFT || key==VK_RIGHT){
+            const int step=key==VK_UP?-1:key==VK_DOWN?1:key==VK_LEFT?-parameterMenuRows_:parameterMenuRows_;
+            parameterMenuHover_=std::clamp(std::max(0,parameterMenuHover_)+step,0,int(parameterMenuItems_.size())-1);repaint();return true;
+        }
+        return false;
+    }
     if(layoutEditing_) {
         const bool ctrl=(GetKeyState(VK_CONTROL)&0x8000)!=0;
         const bool shift=(GetKeyState(VK_SHIFT)&0x8000)!=0;
@@ -3353,6 +3338,11 @@ void WindowsEditor::updateHover(float x,float y) {
 }
 
 void WindowsEditor::mouseDown(float x,float y,bool doubleClick) {
+    if(parameterMenuId_>=0){
+        const int hit=parameterMenuHit(x,y),id=parameterMenuId_;
+        const int chosen=hit>=0?parameterMenuItems_[size_t(hit)].value:0;
+        closeParameterMenu();if(hit>=0)setValueOnce(id,chosen);return;
+    }
     if(x>=482.f && x<572.f && y>=5.f && y<25.f) {
         static constexpr int levels[]={75,100,125,150,175,200,250,300};
         const int current=int(std::lround(100.f*float(rect.getWidth())/kDesignWidth));
@@ -3440,6 +3430,11 @@ void WindowsEditor::mouseDown(float x,float y,bool doubleClick) {
         const auto& c=*it;
         if(x<c.x || x>=c.x+c.w || y<c.y || y>=c.y+c.h)continue;
         if(c.id<0)continue;
+        // Dropdown displays select directly; oscillator displays retain their drag/reset behaviour.
+        if((c.kind==Kind::Display && c.section!=SectionId::Oscillators) || (c.kind==Kind::Wave && (c.id==42 || c.id==47))){
+            showParameterMenu(c);return;
+        }
+        if(c.kind==Kind::Knob)show(c.id);
         // Double-click resets knobs, displays and *individual radio LEDs*
         // to the loaded patch value. Toggle/cycle/wave buttons must keep
         // responding to rapid successive clicks instead of unexpectedly
@@ -3461,10 +3456,6 @@ void WindowsEditor::mouseDown(float x,float y,bool doubleClick) {
         switch(c.kind) {
         case Kind::Knob:
         case Kind::Display:
-            if(c.kind==Kind::Display && (c.id==78 || c.id==86 || c.id==87 || c.id==88 || c.id==89)) {
-                POINT screen;GetCursorPos(&screen);
-                showParameterMenu(c.id,screen.x,screen.y);return;
-            }
             dragId_=c.id;dragStartY_=y;dragStartValue_=value(c.id);
             if(hooks_.beginEdit)hooks_.beginEdit(hooks_.ctx,c.id);
             SetCapture(window_);return;
@@ -3481,6 +3472,7 @@ void WindowsEditor::mouseDown(float x,float y,bool doubleClick) {
     }
 }
 void WindowsEditor::mouseMove(float x, float y) {
+    if(parameterMenuId_>=0){const int hit=parameterMenuHit(x,y);if(hit!=parameterMenuHover_){parameterMenuHover_=hit;repaint();}return;}
     if(layoutEditing_) {
         if(layoutDragging_)moveLayoutDrag(x,y);
         return;
@@ -3520,6 +3512,7 @@ void WindowsEditor::mouseUp() {
     if(GetCapture()==window_)ReleaseCapture();
 }
 void WindowsEditor::wheel(int direction,float x,float y) {
+    if(parameterMenuId_>=0){keyDown(direction>0?VK_UP:VK_DOWN);return;}
     if(layoutEditing_) return; // never change parameter values during layout editing
     // Scrolling over the master volume must change volume, not the browser.
     if(browser_ && x>=6.f && x<764.f && y>=34.f && y<478.f) {
@@ -3674,6 +3667,49 @@ void WindowsEditor::showFileDialog(bool save) {
     }
 }
 
+Gdiplus::Color WindowsEditor::presetNameInk(int bank,int slot) {
+    const auto fallback=rgb(int(voiceGrid_[winvoice::PresetName]));
+    if(!presetTextColours_)return fallback;
+    if(bank<0 || bank>=int(banks_.size()) || slot<0 || slot>=int(banks_[size_t(bank)].slotColors.size())) {
+        const auto c=controller_?winpresetcolour::Parse(controller_->PatchColour()):winpresetcolour::kDefault;
+        return c<=0xFFFFFF?rgb(int(c)):fallback;
+    }
+    auto& cached=banks_[size_t(bank)].slotColors[size_t(slot)];
+    if(cached==winpresetcolour::kUnread) {
+        cached=winpresetcolour::kDefault;
+        if(hooks_.slotPath)if(const char* raw=hooks_.slotPath(hooks_.ctx,bank,slot);raw && *raw) {
+            const auto text=winpresetcolour::ReadFile(std::filesystem::u8path(raw));
+            if(text)cached=winpresetcolour::ReadText(*text);
+        }
+    }
+    return cached<=0xFFFFFF?rgb(int(cached)):fallback;
+}
+void WindowsEditor::showPresetColourEditor(const std::string& path,const std::wstring& label) {
+    const auto file=std::filesystem::u8path(path);
+    const auto text=winpresetcolour::ReadFile(file);
+    if(!text) {MessageBoxW(window_,L"Unable to read this preset.",L"Set Colour",MB_OK|MB_ICONWARNING);return;}
+    if(!presetColourEditor_)presetColourEditor_=std::make_unique<ThemeEditorWindow>();
+    presetColourEditor_->ShowPreset(window_,label,winpresetcolour::ReadText(*text),voiceGrid_[winvoice::PresetName],
+        [this,file,original=*text](uint32_t colour) {
+            if(!winpresetcolour::Save(file,original,colour)) {
+                MessageBoxW(window_,L"Unable to save the colour. The preset may be read-only or have changed since the picker opened.",L"Set Colour",MB_OK|MB_ICONWARNING);return false;
+            }
+            // Keep the current patch's colour metadata consistent if it is the
+            // exact file just edited. Never reload or touch its sound.
+            int b=-1,s=-1;
+            if(controller_ && hooks_.loadedProgram && hooks_.slotPath) {
+                hooks_.loadedProgram(hooks_.ctx,&b,&s);
+                if(b>=0 && s>=0)if(const char* raw=hooks_.slotPath(hooks_.ctx,b,s);raw && *raw) {
+                    std::error_code ec;
+                    if(std::filesystem::equivalent(file,std::filesystem::u8path(raw),ec) && !ec)
+                        controller_->SetPatchColour(colour==winpresetcolour::kDefault?"default":themes::Hex(colour));
+                }
+            }
+            for(auto& bank:banks_)std::fill(bank.slotColors.begin(),bank.slotColors.end(),winpresetcolour::kUnread);
+            if(!presetTextColours_)setPresetTextColours(true);
+            repaint();return true;
+        });
+}
 void WindowsEditor::showThemeEditor() {
     if(!themeEditor_)themeEditor_=std::make_unique<ThemeEditorWindow>();
     themeEditor_->Show(window_,{[this]{return theme_;},
@@ -3685,7 +3721,8 @@ void WindowsEditor::showThemeEditor() {
                                 [this]{return presetTextColours_;},
                                 [this](bool enabled){setPresetTextColours(enabled);},
                                 []{return sharedThemes().userThemes();},
-                                []{return storage::Root()/"Themes";}});
+                                []{return storage::Root()/"Themes";},
+                                [this]{sharedThemes().remember(theme_,&voiceGrid_);return sharedThemes().store.Write();}});
 }
 void WindowsEditor::showThemeMenu(int x,int y) {
     HMENU m=CreatePopupMenu();
@@ -3934,33 +3971,39 @@ void WindowsEditor::updateArrived() {
                     MB_OK|(state.kind==update::Kind::Latest?MB_ICONINFORMATION:MB_ICONWARNING));
     }
 }
-void WindowsEditor::showParameterMenu(int id,int x,int y) {
-    HMENU menu=CreatePopupMenu();
-    std::vector<int> values;
-    // Use a compact multi-column box of choices, rather than a single
-    // long menu that runs off screen. Native popup menus preserve reliable
-    // keyboard and mouse operation inside VST3 hosts.
-    auto add=[&](const std::wstring& name,int value) {
-        const int index=int(values.size());
-        const int command=2000+index;
-        values.push_back(value);
-        const bool source=(id==86 || id==88);
-        // The source grid contains the three special sources followed by
-        // eight columns of MIDI CC choices (16 per column).
-        const bool newColumn=source ? (index>=19 && (index-3)%16==0)
-                                    : (id==87 || id==89) && index>0 && index%12==0;
-        const UINT flags=MF_STRING | (newColumn ? MF_MENUBREAK : 0) |
-                         ((this->value(id)==value) ? MF_CHECKED : 0);
-        AppendMenuW(menu,flags,UINT_PTR(command),name.c_str());
-    };
-    if(id==78) {
-        int low=0,high=9,def=0;
-        if(hooks_.paramInfo)hooks_.paramInfo(hooks_.ctx,id,&low,&high,&def);
-        for(int v=low;v<=high;v++) {
-            add(toWide(hooks_.formatValue ? hooks_.formatValue(hooks_.ctx,id,v):""),v);
-        }
+void WindowsEditor::closeParameterMenu(){
+    if(parameterMenuId_<0)return;
+    parameterMenuId_=-1;parameterMenuHover_=-1;parameterMenuItems_.clear();
+    if(GetCapture()==window_)ReleaseCapture();repaint();
+}
+int WindowsEditor::parameterMenuHit(float x,float y) const{
+    for(size_t i=0;i<parameterMenuItems_.size();++i){const auto& r=parameterMenuItems_[i].area;
+        if(x>=r.X && x<r.X+r.Width && y>=r.Y && y<r.Y+r.Height)return int(i);}
+    return -1;
+}
+void WindowsEditor::drawParameterMenu(Graphics& g){
+    if(parameterMenuId_<0)return;
+    const auto ref=[this](int slot){return rgb(int(voiceGrid_[size_t(slot)]));};
+    const auto& bounds=parameterMenuBounds_;
+    fill(g,ref(winvoice::PopupBackground),bounds.X,bounds.Y,bounds.Width,bounds.Height);
+    const bool wave=parameterMenuId_==42||parameterMenuId_==47;
+    for(size_t i=0;i<parameterMenuItems_.size();++i){
+        const auto& item=parameterMenuItems_[i];const auto& r=item.area;
+        const bool hot=int(i)==parameterMenuHover_||item.value==value(parameterMenuId_);
+        fill(g,ref(hot?winvoice::PopupHighlight:winvoice::PopupBackground),r.X,r.Y,r.Width,r.Height);
+        const auto ink=ref(hot?winvoice::PopupHighlightText:winvoice::PopupText);
+        if(wave){constexpr int shapes[]={6,3,5,7,8,0};drawWaveIcon(g,shapes[item.value],r.X+4,r.Y+3,r.Width-8,r.Height-6,ink);}
+        else text(g,item.label,r.X+2,r.Y,r.Width-4,r.Height,11,ink,true,true,false,true);
+        stroke(g,ref(winvoice::PopupBorder),r.X,r.Y,r.Width,r.Height,.65f);
+    }
+    stroke(g,ref(winvoice::PopupBorder),bounds.X,bounds.Y,bounds.Width,bounds.Height,1.f);
+}
+void WindowsEditor::showParameterMenu(const Control& c){
+    closeParameterMenu();const int id=c.id;
+    auto add=[&](const std::wstring& name,int v){parameterMenuItems_.push_back({name,v,{}});};
+    if(id==42 || id==47){for(int v:{0,1,5,2,3,4})add(L"",v);
     } else if(id==86 || id==88) {
-        add(L"None",0);add(L"Pitch bend",0xE000);add(L"Channel pressure",0xD000);
+        add(L"None",0);add(L"Pitch bend",0xE000);add(L"Ch pressure",0xD000);
         for(int cc=0;cc<128;cc++) add(L"CC "+std::to_wstring(cc),0xB000|cc);
     } else if(id==87 || id==89) {
         add(L"None",-1);
@@ -3968,9 +4011,29 @@ void WindowsEditor::showParameterMenu(int id,int x,int y) {
             79,80,81,61,62,63,60,90,35,36,37,83,98,52,53,54,55,56,39,75,92,84,85,34,43,44,48,49};
         for(int item:assigns) add(toWide(hooks_.paramName?hooks_.paramName(hooks_.ctx,item):""),item);
     }
-    int selected=int(TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY,x,y,0,window_,nullptr));
-    DestroyMenu(menu);
-    if(selected>=2000&&selected<2000+int(values.size()))setValueOnce(id,values[size_t(selected-2000)]);
+    else {
+        int low=0,high=0,def=0;if(!hooks_.paramInfo)return;
+        hooks_.paramInfo(hooks_.ctx,id,&low,&high,&def);
+        if(high<low||high-low>127)return;
+        for(int v=low;v<=high;++v){
+            if(id==40||id==93||id==94)add(std::to_wstring(v),v);
+            else add(toWide(hooks_.formatValue?hooks_.formatValue(hooks_.ctx,id,v):""),v);
+        }
+    }
+    if(parameterMenuItems_.empty())return;
+    const int count=int(parameterMenuItems_.size());
+    const bool wave=id==42||id==47,source=id==86||id==88,assign=id==87||id==89;
+    const int rows=wave?3:id==78?5:source?16:assign?12:count>16?(count+1)/2:count;
+    const int cols=(count+rows-1)/rows;
+    const float cellW=wave?26.f:source?74.f:assign?125.f:std::max(30.f,c.w);
+    const float cellH=16.f;
+    const float w=cellW*cols,h=cellH*rows;
+    const float x=std::clamp(c.x,1.f,kDesignWidth-w-1.f);
+    const float y=std::clamp(c.y+c.h,1.f,kDesignHeight-h-1.f);
+    parameterMenuBounds_=RectF(x,y,w,h);parameterMenuId_=id;parameterMenuRows_=rows;parameterMenuHover_=-1;
+    for(int i=0;i<count;++i){parameterMenuItems_[size_t(i)].area=RectF(x+(i/rows)*cellW,y+(i%rows)*cellH,cellW,cellH);
+        if(parameterMenuItems_[size_t(i)].value==value(id))parameterMenuHover_=i;}
+    SetCapture(window_);repaint();
 }
 void WindowsEditor::tick() {
     // A host can supply its own opening rectangle. Ask for the stored width
@@ -4077,6 +4140,7 @@ void WindowsEditor::paint(HDC screen,const RECT& dirty) {
         paintClip_=full;
         drawStatic(g);
         drawDynamic(g);
+        drawParameterMenu(g);
         return;
     }
     if(staticDirty_) {
@@ -4094,6 +4158,7 @@ void WindowsEditor::paint(HDC screen,const RECT& dirty) {
         prepare(g);
         paintClip_=RectF(float(x)/sx-1.f,float(y)/sy-1.f,float(w)/sx+2.f,float(h)/sy+2.f);
         drawDynamic(g);
+        drawParameterMenu(g);
     }
     paintClip_=full;
     BitBlt(screen,x,y,w,h,back_.dc,x,y,SRCCOPY);
@@ -4175,7 +4240,10 @@ LRESULT WindowsEditor::windowMessage(UINT msg,WPARAM wp,LPARAM lp) {
         hoverChanged(-1,0);
         return 0;
     case WM_LBUTTONUP:mouseUp();return 0;
+    case WM_KILLFOCUS:closeParameterMenu();return DefWindowProcW(window_,msg,wp,lp);
+    case WM_CANCELMODE:closeParameterMenu();return DefWindowProcW(window_,msg,wp,lp);
     case WM_CAPTURECHANGED: // lost the capture (another window, a menu): a drag is cancelled
+        if(parameterMenuId_>=0)closeParameterMenu();
         if(layoutDragging_) finishLayoutDrag(false);
         else if(press_.active) dragEnd(false); else mouseUp();
         return 0;
@@ -4197,6 +4265,7 @@ LRESULT WindowsEditor::windowMessage(UINT msg,WPARAM wp,LPARAM lp) {
         return DefWindowProcW(window_,msg,wp,lp);
     case kFieldKeyMessage:keyDown(UINT(wp));return 0;
     case WM_CONTEXTMENU: {
+        if(parameterMenuId_>=0){closeParameterMenu();return 0;}
         POINT p{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
         if(p.x!=-1 || p.y!=-1) { // -1, -1 = from the keyboard
             POINT client=p;ScreenToClient(window_,&client);
