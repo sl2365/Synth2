@@ -18,8 +18,8 @@ BEGIN
             VALUE "CompanyName", "@OXO_VENDOR@\0"
             VALUE "FileDescription", "@OXO_PRODUCT_NAME@\0"
             VALUE "FileVersion", "@OXO_MARKETING_VERSION@\0"
-            VALUE "InternalName", "Synth2\0"
-            VALUE "OriginalFilename", "Synth2.vst3\0"
+            VALUE "InternalName", "@OXO_VST3_PACKAGE_NAME@\0"
+            VALUE "OriginalFilename", "@OXO_VST3_PACKAGE_NAME@.vst3\0"
             VALUE "ProductName", "@OXO_PRODUCT_NAME@\0"
             VALUE "ProductVersion", "@OXO_MARKETING_VERSION@\0"
         END

@@ -10,7 +10,7 @@ if(NOT EXISTS "${OXO_ZLIB}/zlib.h")
     message(FATAL_ERROR "zlib 1.3.1 missing at Windows_Build/Dependencies/zlib-1.3.1")
 endif()
 
-# The Windows fork has its own stable sl23 VST3 identity, without changing
+# Synth2+ has its own stable sl23 VST3 identity, without changing
 # Chab's Identity.xcconfig (used by the macOS and iPad builds).
 foreach(OXO_IDENTITY_FILE Identity.txt Identity.local.txt)
     set(OXO_IDENTITY_PATH "${CMAKE_CURRENT_LIST_DIR}/${OXO_IDENTITY_FILE}")
@@ -30,7 +30,7 @@ foreach(OXO_KEY OXO_PRODUCT_NAME OXO_VENDOR OXO_VENDOR_WEBSITE OXO_BUNDLE_ID
         message(FATAL_ERROR "Missing ${OXO_KEY} in Identity.xcconfig")
     endif()
 endforeach()
-# Keep the engine version tied to v1.1.5 without changing upstream IDs.
+# Keep the engine version tied to v1.1.5 without changing upstream identity.
 project(Synth2WindowsVST3 VERSION "${MARKETING_VERSION}" LANGUAGES C CXX)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Windows x64 MSVC is required. Run build_windows.bat on Windows.")
@@ -51,8 +51,8 @@ endforeach()
 list(JOIN OXO_WINDOWS_VERSION_TUPLE "," OXO_WINDOWS_VERSION_TUPLE)
 set(OXO_MARKETING_VERSION "${MARKETING_VERSION}")
 set(OXO_BUILD_NUMBER "${CURRENT_PROJECT_VERSION}")
-# Visible plug-in name is "Synth2 (sl23)"; bundle/output folder is Synth2.vst3.
-set(OXO_VST3_PACKAGE_NAME "Synth2")
+# Visible plug-in name and bundle/binary base name are Synth2+.
+set(OXO_VST3_PACKAGE_NAME "Synth2+")
 set(OXO_VENDOR_EMAIL_LINK "")
 if(NOT "${OXO_VENDOR_EMAIL}" STREQUAL "")
     set(OXO_VENDOR_EMAIL_LINK "mailto:${OXO_VENDOR_EMAIL}")

@@ -46,6 +46,11 @@ OxoSynth2Processor::OxoSynth2Processor() {
 tresult PLUGIN_API OxoSynth2Processor::initialize(FUnknown *context) {
     tresult result = AudioEffect::initialize(context);
     if (result != kResultOk) return result;
+#if defined(_WIN32)
+    // Create settings on first successful initialization, even without a GUI.
+    // An unwritable data folder must not prevent the instrument from loading.
+    winzoom::EnsureDefaultSettings(storage::Root(), storage::kProgramChangeKey);
+#endif
     addAudioOutput(STR16("Stereo Out"), Vst::SpeakerArr::kStereo);
     addEventInput(STR16("MIDI In"), 1);
     return kResultOk;

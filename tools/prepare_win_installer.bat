@@ -12,7 +12,7 @@ rem  Output: dist\win\<Product>-<version>-<build>-Windows-x64.{exe,zip}
 rem  (gitignored). VST3 only, x64.
 rem
 rem  Steps: 1. build Release x64 (CMake + Visual Studio's clang-cl, like
-rem  build_windows.bat) into Windows_Build\build-dist-clang + run the
+rem  build_windows.bat) into build\installer-clang-cl + run the
 rem  storage tests,
 rem  2. stage the bundle and check it is COMPLETE (dll, factory bank, starter
 rem  banks, no VC++ runtime import), 3. Steinberg's validator on the staged
@@ -22,13 +22,13 @@ rem
 rem  BUILT WITH CLANG-CL (Visual Studio's ClangCL toolset): the engine runs
 rem  ~1.7x faster than MSVC's code (build_windows.bat --bench: a 32-voice
 rem  load takes 5.5 %% of one core against 9.1 %%). --msvc builds with MSVC
-rem  instead, into Windows_Build\build-dist (a PC without the clang
+rem  instead, into build\installer-msvc (a PC without the clang
 rem  components; not for a release).
 rem
 rem  OWN BUILD DIR because the release build uses the STATIC CRT (/MT): the
 rem  dll then needs no VC++ 2015-2022 redistributable on the user's PC (a
 rem  clean machine fails to load a /MD build with no useful message), and a
-rem  hand-copied bundle from the zip works too. Sharing Windows_Build\build
+rem  hand-copied bundle from the zip works too. Sharing build\clang-cl
 rem  with the dev loop would rebuild everything at every switch.
 rem  --dynamic-crt reproduces a dev-identical /MD binary.
 rem
@@ -73,11 +73,10 @@ set "SCRIPT_DIR=%~dp0"
 for %%I in ("%SCRIPT_DIR%..") do set "REPO_DIR=%%~fI"
 set "RES_DIR=%SCRIPT_DIR%win_installer"
 set "SRC_DIR=%REPO_DIR%\Windows_Build"
-set "BUILD_DIR=%SRC_DIR%\build-dist-clang"
+set "BUILD_DIR=%REPO_DIR%\build\installer-clang-cl"
 set "TOOLSET=-T ClangCL"
 set "COMPILER=clang-cl"
 set "DIST_DIR=%REPO_DIR%\dist\win"
-set "STAGE_DIR=%DIST_DIR%\stage"
 set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 
 set "SKIP_BUILD=0"
@@ -89,7 +88,7 @@ set "NOPAUSE="
 if "%~1"=="" goto args_done
 if /i "%~1"=="--skip-build" (set "SKIP_BUILD=1" & shift & goto parse_args)
 if /i "%~1"=="--skip-validator" (set "SKIP_VALIDATOR=1" & shift & goto parse_args)
-if /i "%~1"=="--msvc" (set "BUILD_DIR=%SRC_DIR%\build-dist" & set "TOOLSET=" & set "COMPILER=MSVC" & shift & goto parse_args)
+if /i "%~1"=="--msvc" (set "BUILD_DIR=%REPO_DIR%\build\installer-msvc" & set "TOOLSET=" & set "COMPILER=MSVC" & shift & goto parse_args)
 if /i "%~1"=="--dynamic-crt" (set "STATIC_CRT=OFF" & shift & goto parse_args)
 if /i "%~1"=="--no-pause" (set "NOPAUSE=1" & shift & goto parse_args)
 if /i "%~1"=="--help" goto usage
@@ -97,6 +96,8 @@ echo ERROR: unknown option: %~1 1>&2
 goto usage
 :args_done
 set "LOG=%BUILD_DIR%\build.log"
+set "STAGE_DIR=%BUILD_DIR%\stage"
+set "VALIDATOR_LOG=%BUILD_DIR%\validator.log"
 
 rem ---------------------------------------------------------- 0. identity
 call :read_identity "%SRC_DIR%\Identity.txt"
@@ -108,8 +109,8 @@ for %%K in (OXO_PRODUCT_NAME OXO_VENDOR OXO_VENDOR_WEBSITE OXO_BUNDLE_ID OXO_DAT
     )
 )
 set "PRODUCT=%ID_OXO_PRODUCT_NAME%"
-set "PRODUCT_FILE=Synth2"
-set "BUNDLE=Synth2.vst3"
+set "PRODUCT_FILE=Synth2+"
+set "BUNDLE=Synth2+.vst3"
 set "VERSION=%ID_MARKETING_VERSION%"
 set "BUILD_NUM=%ID_CURRENT_PROJECT_VERSION%"
 set "DATA_FOLDER=%ID_OXO_DATA_FOLDER:/=\%"
@@ -169,7 +170,9 @@ if errorlevel 1 (set "REASON=Storage tests failed" & goto fail_log)
 rem ------------------------------------------------------------- 2. stage
 if not exist "%VST3_SRC%\Contents\x86_64-win\%BUNDLE%" (set "REASON=missing build product %VST3_SRC% (run without --skip-build)" & goto fail)
 echo ==^> Staging the bundle
-if exist "%DIST_DIR%" rmdir /s /q "%DIST_DIR%"
+if not exist "%DIST_DIR%\" mkdir "%DIST_DIR%"
+if not exist "%DIST_DIR%\" (set "REASON=cannot create %DIST_DIR%" & goto fail)
+if exist "%STAGE_DIR%\" rmdir /s /q "%STAGE_DIR%"
 mkdir "%STAGE_DIR%" || (set "REASON=cannot create %STAGE_DIR%" & goto fail)
 rem /MIR into a fresh folder; .DS_Store rides along from a mac checkout.
 robocopy "%VST3_SRC%" "%STAGED%" /MIR /XF .DS_Store /NFL /NDL /NJH /NJS /NP >nul
@@ -196,15 +199,15 @@ set "VALIDATOR=%BUILD_DIR%\bin\Release\validator.exe"
 if not exist "%VALIDATOR%" (set "REASON=validator.exe not found in %BUILD_DIR%\bin\Release (--skip-validator packages anyway)" & goto fail)
 echo ==^> Steinberg validator (portable mode, sandboxed in %STAGE_DIR%\Synth2_Data)
 mkdir "%STAGE_DIR%\Synth2_Data"
-"%VALIDATOR%" "%STAGED%" >"%DIST_DIR%\validator.log" 2>&1
+"%VALIDATOR%" "%STAGED%" >"%VALIDATOR_LOG%" 2>&1
 set "VALIDATOR_RC=%ERRORLEVEL%"
 rmdir /s /q "%STAGE_DIR%\Synth2_Data"
 if not "%VALIDATOR_RC%"=="0" (
-    powershell -NoProfile -Command "Get-Content -Tail 20 (Join-Path $env:DIST_DIR 'validator.log')"
-    set "REASON=validator failed, full log: %DIST_DIR%\validator.log"
+    powershell -NoProfile -Command "Get-Content -Tail 20 -LiteralPath $env:VALIDATOR_LOG"
+    set "REASON=validator failed, full log: %VALIDATOR_LOG%"
     goto fail
 )
-powershell -NoProfile -Command "Get-Content -Tail 3 (Join-Path $env:DIST_DIR 'validator.log')"
+powershell -NoProfile -Command "Get-Content -Tail 3 -LiteralPath $env:VALIDATOR_LOG"
 :validated
 
 rem ---------------------------------------------------------- 4. sign dll
@@ -235,8 +238,9 @@ rem bundle for a manual install (copying a folder never triggers
 rem SmartScreen; works thanks to the static CRT). Zipped AFTER signing.
 if not exist "%RES_DIR%\README.pdf" (set "REASON=missing %RES_DIR%\README.pdf (it ships in the zip)" & goto fail)
 set "ZIP=%DIST_DIR%\%OUT_NAME%.zip"
-set "PAYLOAD=%DIST_DIR%\%OUT_NAME%"
+set "PAYLOAD=%BUILD_DIR%\payload\%OUT_NAME%"
 echo ==^> Zipping installer + README.pdf + %BUNDLE%
+if exist "%PAYLOAD%\" rmdir /s /q "%PAYLOAD%"
 mkdir "%PAYLOAD%" || (set "REASON=cannot create %PAYLOAD%" & goto fail)
 copy /y "%INSTALLER%" "%PAYLOAD%\" >nul || (set "REASON=zip payload copy failed (exe)" & goto fail)
 copy /y "%RES_DIR%\README.pdf" "%PAYLOAD%\" >nul || (set "REASON=zip payload copy failed (pdf)" & goto fail)
@@ -246,7 +250,7 @@ robocopy "%STAGED%" "%PAYLOAD%\%BUNDLE%" /MIR /XF .DS_Store /NFL /NDL /NJH /NJS 
 if errorlevel 8 (set "REASON=zip payload copy failed (bundle)" & goto fail)
 rem CreateFromDirectory with includeBaseDirectory: everything sits under one
 rem <OUT_NAME>\ folder, an extract never sprays three items into Downloads.
-powershell -NoProfile -Command "Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::CreateFromDirectory($env:PAYLOAD, $env:ZIP, [IO.Compression.CompressionLevel]::Optimal, $true)"
+powershell -NoProfile -Command "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; if (Test-Path -LiteralPath $env:ZIP) { Remove-Item -LiteralPath $env:ZIP -Force }; [IO.Compression.ZipFile]::CreateFromDirectory($env:PAYLOAD, $env:ZIP, [IO.Compression.CompressionLevel]::Optimal, $true)"
 if errorlevel 1 (set "REASON=zip failed" & goto fail)
 if not exist "%ZIP%" (set "REASON=zip not produced: %ZIP%" & goto fail)
 rmdir /s /q "%PAYLOAD%"
@@ -300,8 +304,8 @@ goto fail
 echo.
 echo Usage: tools\prepare_win_installer.bat [options]
 echo.
-echo   --skip-build       package what is already built (Windows_Build\build-dist-clang,
-echo                      with --msvc Windows_Build\build-dist)
+echo   --skip-build       package what is already built (build\installer-clang-cl,
+echo                      with --msvc build\installer-msvc)
 echo   --skip-validator   do not run Steinberg's validator
 echo   --msvc             build with MSVC instead of clang-cl: no clang components
 echo                      needed, but the engine takes ~1.7x the CPU (not for a release)

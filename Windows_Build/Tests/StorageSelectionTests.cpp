@@ -19,7 +19,7 @@ int main() {
         ("oxo_synth2_storage_test_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     const fs::path bundleDirectory = staging / "Plugins";
     const fs::path local = bundleDirectory / "Synth2_Data";
-    const fs::path moduleDirectory = bundleDirectory / "Synth2.vst3" / "Contents" / "x86_64-win";
+    const fs::path moduleDirectory = bundleDirectory / "Synth2+.vst3" / "Contents" / "x86_64-win";
     const fs::path moduleLocal = moduleDirectory / "Synth2_Data";
     const fs::path standardData = staging / "Roaming" / "Synth2_Data";
     const fs::path standardLibrary = staging / "Documents" / "Synth2_Data";
@@ -63,7 +63,7 @@ int main() {
         return fail("normal mode after removing portable folder");
     std::cout << "PASS return to normal mode when folder removed\n";
     // Manual lookup never changes storage mode or writes user data.
-    const fs::path bundle = bundleDirectory / "Synth2.vst3";
+    const fs::path bundle = bundleDirectory / "Synth2+.vst3";
     const fs::path plainManualInBinary = moduleDirectory / "Synth2_Manual.pdf";
     const fs::path manualInBinary = moduleDirectory / "Synth2_Manual_v1.1.5.25.pdf";
     const fs::path manualBesideBundle = bundleDirectory / "Synth2_Manual.pdf";
@@ -136,6 +136,73 @@ int main() {
             return fail("voice grid 32nd voice transition");
     }
     std::cout << "PASS voice grid Release drawing survives missed/brief transitions\n";
+    // First-run settings are created at the selected data root, without
+    // overwriting existing settings or enabling portable mode automatically.
+    {
+        namespace settings = oxo::settings;
+        namespace zoom = oxo::winzoom;
+        const auto ensure = [](const fs::path &root) {
+            return zoom::EnsureDefaultSettings(root, "programChange");
+        };
+        const auto fresh = staging / "fresh" / "AppData" / "Synth2_Data";
+        std::string contents;
+        if (fs::exists(fresh) || !ensure(fresh) ||
+            !settings::ReadFile(fresh / settings::kFileName, contents) ||
+            settings::Load(fresh,"programChange") != "false" ||
+            zoom::LoadDefaultWidth(fresh) != zoom::kDefaultWidth)
+            return fail("first-run settings with both existing defaults");
+        const std::string defaults = contents;
+        if (!ensure(fresh) || !settings::ReadFile(fresh / settings::kFileName, contents) || contents != defaults)
+            return fail("repeat initialization must leave settings unchanged");
+        std::cout << "PASS first-run settings creation and repeat initialization\n";
+
+        const auto existing = staging / "existing";
+        fs::create_directories(existing, ec);
+        const std::string custom = "{\r\n  \"programChange\": true, \"windowsEditorWidth\": 1155, \"future\": {\"enabled\": true}\r\n}\r\n";
+        { std::ofstream f(existing / settings::kFileName, std::ios::binary); f << custom; }
+        if (!ensure(existing) || !settings::ReadFile(existing / settings::kFileName, contents) || contents != custom ||
+            !settings::LoadBool(existing,"programChange",false) || zoom::LoadDefaultWidth(existing) != 1155)
+            return fail("existing settings byte preservation");
+        if (settings::WriteFile(existing / settings::kFileName, defaults, false) ||
+            !settings::ReadFile(existing / settings::kFileName, contents) || contents != custom)
+            return fail("first-run commit must not replace an existing file");
+        std::cout << "PASS existing settings and no-replace commit\n";
+
+        const std::string older = "{\"programChange\":true}\n";
+        { std::ofstream f(existing / settings::kFileName, std::ios::binary); f << older; }
+        if (!ensure(existing) || !settings::ReadFile(existing / settings::kFileName, contents) || contents != older ||
+            zoom::LoadDefaultWidth(existing) != zoom::kDefaultWidth)
+            return fail("old settings without zoom preserved");
+        const std::string malformed = "not JSON";
+        { std::ofstream f(existing / settings::kFileName, std::ios::binary); f << malformed; }
+        if (!ensure(existing) || !settings::ReadFile(existing / settings::kFileName, contents) || contents != malformed)
+            return fail("malformed existing settings must not be replaced");
+        std::cout << "PASS old and malformed existing settings preserved\n";
+
+        if (ensure({})) return fail("empty root must not write settings");
+        const auto blocked = staging / "blocked";
+        { std::ofstream f(blocked); f << "keep"; }
+        if (ensure(blocked) || !settings::ReadFile(blocked, contents) || contents != "keep")
+            return fail("unusable data root must fail without replacement");
+        const auto collision = staging / "collision";
+        fs::create_directories(collision / settings::kFileName, ec);
+        if (ec || ensure(collision) || !fs::is_directory(collision / settings::kFileName))
+            return fail("settings filename occupied by directory");
+        std::cout << "PASS invalid and blocked data locations fail safely\n";
+
+        // Simulate both selected roots using the actual storage chooser.
+        if (!ensure(select().data) || !fs::is_regular_file(standardData / settings::kFileName) || fs::exists(local))
+            return fail("standard initialization does not create portable folder");
+        fs::create_directories(local, ec);
+        if (ec || !ensure(select().data) || !fs::is_regular_file(local / settings::kFileName) ||
+            !settings::ReadFile(standardData / settings::kFileName, contents) || contents != defaults)
+            return fail("portable initialization is independent of standard settings");
+        if (!zoom::SaveDefaultWidth(local, 770) || !settings::SaveBool(local,"programChange",true) ||
+            !ensure(local) || zoom::LoadDefaultWidth(local) != 770 || !settings::LoadBool(local,"programChange",false) ||
+            zoom::LoadDefaultWidth(standardData) != zoom::kDefaultWidth || settings::LoadBool(standardData,"programChange",true))
+            return fail("normal settings saves remain independent after initialization");
+        std::cout << "PASS portable and standard settings initialized and saved independently\n";
+    }
     // Default is read once per instance; accepted resize affects the state,
     // not settings.json. Explicit default save does not resize existing instances.
     {
@@ -199,6 +266,6 @@ int main() {
         std::cout << "PASS old state compatibility and zoom bounds/truncation validation\n";
     }
     fs::remove_all(staging, ec);
-    std::cout << "15 tests, 0 failed\n";
+    std::cout << "20 tests, 0 failed\n";
     return 0;
 }

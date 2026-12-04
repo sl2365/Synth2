@@ -1,12 +1,12 @@
 @echo off
-rem Builds the Windows x64 VST3 with clang-cl into Windows_Build\build and runs
-rem the Windows storage tests. Installs nothing, touches nothing outside the
-rem repo.
+rem Builds the Windows x64 VST3 with clang-cl in build\clang-cl, runs the
+rem Windows storage tests, then publishes dist\Synth2+.vst3. Installs nothing,
+rem touches nothing outside the repo.
 rem   build_windows.bat [--msvc] [--bench] [--no-pause]
 rem clang-cl (Visual Studio's ClangCL toolset) is the compiler of the released
 rem plugin (tools\prepare_win_installer.bat): its engine code is ~1.7x faster
 rem than MSVC's.
-rem --msvc: MSVC instead, into Windows_Build\build-msvc (a Visual Studio
+rem --msvc: MSVC instead, into build\msvc (a Visual Studio
 rem without the clang components; compares the two compilers' code).
 rem --bench: also builds and runs the engine CPU bench (tools\bench, the
 rem plugin's compiler and options): realtime factors for a few scenarios, a
@@ -18,8 +18,7 @@ rem Needs Visual Studio 2022 or later (workload "Desktop development with
 rem C++", individual components "C++ Clang Compiler for Windows" + "MSBuild
 rem support for LLVM (clang-cl) toolset") and the submodules:
 rem git submodule update --init --recursive
-rem A build dir configured with the other compiler (Windows_Build\build was
-rem MSVC's before clang-cl became the default) is reconfigured with --fresh.
+rem A build dir configured with the other compiler is reconfigured with --fresh.
 rem CMake: %CMAKE% if set, else cmake on PATH, else the one bundled with Visual
 rem Studio. Generator: CMake's default (the newest Visual Studio), or the
 rem CMAKE_GENERATOR environment variable (CMake reads it).
@@ -34,8 +33,12 @@ if /i "%~1"=="--no-pause" (set "NOPAUSE=1") else if /i "%~1"=="--msvc" (set "MSV
 shift
 goto args
 :args_done
-set "BUILD=%~dp0Windows_Build\build"
-if defined MSVC set "BUILD=%~dp0Windows_Build\build-msvc"
+set "BUILD=%~dp0build\clang-cl"
+if defined MSVC set "BUILD=%~dp0build\msvc"
+set "DIST=%~dp0dist"
+set "BUNDLE=Synth2+.vst3"
+set "BUILT_BUNDLE=%BUILD%\VST3\Release\%BUNDLE%"
+set "OUTPUT_BUNDLE=%DIST%\%BUNDLE%"
 set "LOG=%BUILD%\build.log"
 set "EXIT_CODE=1"
 
@@ -48,8 +51,9 @@ if not defined CMAKE (set "REASON=CMake not found: install Visual Studio's C++ w
 :have_cmake
 if not exist "third_party\vst3sdk\public.sdk\source\vst\vstaudioeffect.cpp" (set "REASON=VST3 SDK missing: git submodule update --init --recursive" & goto fail)
 
-if not exist "%BUILD%" mkdir "%BUILD%"
->"%LOG%" echo Synth2 Windows VST3 build log
+if not exist "%BUILD%\" mkdir "%BUILD%"
+if not exist "%BUILD%\" (set "REASON=Cannot create build directory" & goto fail)
+>"%LOG%" echo Synth2+ Windows VST3 build log
 set "ARCH=-A x64"
 if defined CMAKE_GENERATOR set "ARCH="
 set "TOOLSET=-T ClangCL"
@@ -63,7 +67,7 @@ if defined MSVC if defined CACHED_CLANG set "FRESH=--fresh"
 if not defined MSVC if not defined CACHED_CLANG set "FRESH=--fresh"
 :fresh_done
 
-echo [1/3] Configuring (%COMPILER%, %CMAKE%)...
+echo [1/4] Configuring (%COMPILER%, %CMAKE%)...
 "%CMAKE%" %FRESH% -S "%~dp0Windows_Build" -B "%BUILD%" %ARCH% %TOOLSET% -DCMAKE_POLICY_VERSION_MINIMUM=3.5 >>"%LOG%" 2>&1
 if not errorlevel 1 goto configured
 set "REASON=CMake configuration failed"
@@ -71,11 +75,11 @@ if defined TOOLSET set "REASON=CMake configuration failed (clang-cl needs Visual
 goto fail
 :configured
 
-echo [2/3] Building Synth2.vst3...
+echo [2/4] Building Synth2+.vst3...
 "%CMAKE%" --build "%BUILD%" --config Release --target OxoSynth2VST3 synth2_storage_tests --parallel >>"%LOG%" 2>&1
 if errorlevel 1 (set "REASON=Build failed" & goto fail)
 
-echo [3/3] Storage tests...
+echo [3/4] Storage tests...
 set "TESTS=%BUILD%\bin\Release\synth2_storage_tests.exe"
 if not exist "%TESTS%" (set "REASON=Storage tests not built" & goto fail)
 "%TESTS%" >>"%LOG%" 2>&1
@@ -92,8 +96,21 @@ if not exist "%BENCHEXE%" (set "REASON=Bench not built" & goto fail)
 "%BENCHEXE%" --chords 3
 
 :built
+rem Publish only after compilation and storage tests have succeeded. Keep the
+rem SDK's working bundle and all debug symbols/intermediate files in build.
+rem Do not delete dist or any existing portable Synth2_Data folder.
+echo [4/4] Publishing %BUNDLE%...
+if not exist "%BUILT_BUNDLE%\Contents\x86_64-win\%BUNDLE%" (set "REASON=Compiled VST3 binary not found" & goto fail)
+if not exist "%DIST%\" mkdir "%DIST%"
+if not exist "%DIST%\" (set "REASON=Cannot create dist directory" & goto fail)
+rem Copy the full bundle, including resources. Force an update of same-time
+rem files; exclude portable data and development-only files. No purge.
+robocopy "%BUILT_BUNDLE%" "%OUTPUT_BUNDLE%" /E /IS /IT /R:2 /W:1 /XD Synth2_Data /XF .DS_Store *.pdb /NFL /NDL /NJH /NJS /NP >>"%LOG%" 2>&1
+if errorlevel 8 (set "REASON=Publishing the VST3 bundle failed (close any DAW using it)" & goto fail)
+if not exist "%OUTPUT_BUNDLE%\Contents\x86_64-win\%BUNDLE%" (set "REASON=Published VST3 binary not found" & goto fail)
 echo.
-echo [PASS] Built %BUILD%\VST3\Release\Synth2.vst3 (not installed).
+echo [PASS] Built "%OUTPUT_BUNDLE%" (not installed).
+echo        Build log: "%LOG%"
 set "EXIT_CODE=0"
 goto done
 

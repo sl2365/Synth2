@@ -45,14 +45,14 @@ public:
         if(hwnd_ && preset_)Close();
         host_=std::move(host);preset_=false;associated_=host_.activeFile();
         if(hwnd_) {Refresh();ShowWindow(hwnd_,SW_SHOWNORMAL);SetForegroundWindow(hwnd_);return;}
-        Open(owner,L"Synth2 - Theme Editor");
+        Open(owner,L"Synth2+ - Theme Editor");
     }
     // Modeless, but no edits reach the preset until the user clicks OK.
     void ShowPreset(HWND owner,std::wstring title,uint32_t initial,uint32_t fallback,
                     std::function<bool(uint32_t)> commit) {
         Close();preset_=true;presetTitle_=std::move(title);presetValue_=initial;
         presetDefault_=fallback;commit_=std::move(commit);
-        Open(owner,L"Synth2 - Set Preset Colour");
+        Open(owner,L"Synth2+ - Set Preset Colour");
     }
     void Close(){if(hwnd_)DestroyWindow(hwnd_);}
     void Refresh(){if(!hwnd_ || preset_)return;associated_=host_.activeFile();Populate();}
@@ -82,7 +82,7 @@ private:
         WideCharToMultiByte(CP_UTF8,0,wide.data(),int(wide.size()),s.data(),n,nullptr,nullptr);return s;
     }
     static std::wstring Text(HWND h){std::wstring s(size_t(GetWindowTextLengthW(h))+1,L'\0');s.resize(size_t(GetWindowTextW(h,s.data(),int(s.size()))));return s;}
-    static win::WindowClass& Class(){static win::WindowClass c(L"OxoSynth2ComponentThemeEditor",&Proc);return c;}
+    static win::WindowClass& Class(){static win::WindowClass c(L"Sl23Synth2PlusComponentThemeEditor",&Proc);return c;}
     void Open(HWND owner,const wchar_t* title){
         if(!Class().Acquire())return;
         registered_=true;
@@ -269,7 +269,7 @@ private:
         dialog.lStructSize=sizeof(dialog);dialog.hwndOwner=hwnd_;
         dialog.lpstrFile=filename;dialog.nMaxFile=4096;
         dialog.lpstrInitialDir=initial.c_str();dialog.lpstrTitle=L"Save theme";
-        dialog.lpstrFilter=L"Synth2 themes (*.json)\0*.json\0";
+        dialog.lpstrFilter=L"Synth2+ themes (*.json)\0*.json\0";
         dialog.lpstrDefExt=L"json";
         // Overwrite confirmation is handled in SaveTo, using the full theme key.
         dialog.Flags=OFN_EXPLORER|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|OFN_HIDEREADONLY;

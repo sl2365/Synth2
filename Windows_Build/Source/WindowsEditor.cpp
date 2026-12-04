@@ -493,7 +493,7 @@ tresult PLUGIN_API WindowsEditor::onSize(ViewRect* r) {
     return kResultTrue;
 }
 win::WindowClass& WindowsEditor::windowClass() {
-    static win::WindowClass c(L"OxoSynth2WindowsEditorView",&WindowsEditor::wndProc,CS_DBLCLKS);
+    static win::WindowClass c(L"Sl23Synth2PlusWindowsEditorView",&WindowsEditor::wndProc,CS_DBLCLKS);
     return c;
 }
 void WindowsEditor::attachedToParent() {
@@ -1006,14 +1006,14 @@ void WindowsEditor::toggleLayoutEditor() {
         if(!equalLayout(loadedLayout_,snapshotLayout())) {
             const int choice=MessageBoxW(window_,
                 L"Save layout changes?\n\nYes: save layout.json\nNo: discard unsaved changes\nCancel: keep editing",
-                L"Synth2 Layout",MB_YESNOCANCEL|MB_ICONQUESTION);
+                L"Synth2+ Layout",MB_YESNOCANCEL|MB_ICONQUESTION);
             if(choice==IDCANCEL)return;
             if(choice==IDYES) {
                 const auto result=saveLayout();
                 if(result==LayoutSaveResult::Cancelled)return; // stay in edit mode
                 if(result==LayoutSaveResult::Failed) {
                     MessageBoxW(window_,L"Could not save layout.json. Check permissions or remove an incompatible layout file, then reopen the plugin.",
-                                L"Synth2 Layout",MB_OK|MB_ICONERROR);
+                                L"Synth2+ Layout",MB_OK|MB_ICONERROR);
                     return;
                 }
             }
@@ -2063,10 +2063,10 @@ void WindowsEditor::drawStatic(Graphics& g) {
     const auto& p=colors_;
     fill(g,p[kPanel],0,0,kDesignWidth,kDesignHeight);
     // Original project title. Version/repository link belongs in About only.
-    text(g,L"Synth2",8,5,72,23,18,p[kLabel],true);
-    text(g,L"Virtual Analog",80,8,139,20,12,muted(p[kLabel],.85f));
+    text(g,toWide(OXO_PRODUCT_NAME),8,5,86,23,18,p[kLabel],true);
+    text(g,L"Virtual Analog",94,8,139,20,12,muted(p[kLabel],.85f));
     // Keep the fork's Windows version prominent. The product title stays
-    // "Synth2 Virtual Analog", and credits/repository links live in About.
+    // "Synth2+ Virtual Analog", and credits/repository links live in About.
     const std::wstring version=L"v"+toWide(OXO_VERSION)+L" Windows x64";
     const float ink=textCache_ ? textCache_->get(version,10.8f,400.f,false).ink.Width : 160.f; // text()'s size for 10
     const float boxWidth=std::clamp(ink+20.f,168.f,400.f);
@@ -2365,7 +2365,7 @@ bool WindowsEditor::isFavourite(int bank,int slot) const {
 void WindowsEditor::toggleFavourite() {
     if(!favouritesReadable_) {
         MessageBoxW(window_,L"Cannot read favourites.json. No changes were made to protect that file.",
-                    L"Synth2 Favourites",MB_OK|MB_ICONWARNING);return;
+                    L"Synth2+ Favourites",MB_OK|MB_ICONWARNING);return;
     }
     int bank=-1,slot=-1;
     if(selectedBank_==kFavouritesBank && selectedSlot_>=0 && selectedSlot_<int(favourites_.size())) {
@@ -2376,7 +2376,7 @@ void WindowsEditor::toggleFavourite() {
         revised.erase(revised.begin()+selectedSlot_);
         if(!winfav::Save(storage::Root(),revised)) {
             MessageBoxW(window_,L"Unable to save favourites.json; your previous list is unchanged.",
-                        L"Synth2 Favourites",MB_OK|MB_ICONWARNING);return;
+                        L"Synth2+ Favourites",MB_OK|MB_ICONWARNING);return;
         }
         favourites_=std::move(revised);
         favouritesLookup_.RebuildFavourites(favourites_);
@@ -2393,7 +2393,7 @@ void WindowsEditor::toggleFavourite() {
     if(bank<0 || bank>=int(banks_.size()) || slot<0 ||
        slot>=int(banks_[size_t(bank)].slots.size()) || banks_[size_t(bank)].slots[size_t(slot)].empty()) {
         MessageBoxW(window_,L"Select a preset first, then click Favourite.",
-                    L"Synth2 Favourites",MB_OK|MB_ICONINFORMATION);return;
+                    L"Synth2+ Favourites",MB_OK|MB_ICONINFORMATION);return;
     }
     const std::string key=bankKey(bank);
     std::vector<winfav::Item> revised=favourites_;
@@ -2404,7 +2404,7 @@ void WindowsEditor::toggleFavourite() {
     else revised.push_back({key,slot,banks_[size_t(bank)].slots[size_t(slot)]});
     if(!winfav::Save(storage::Root(),revised)) {
         MessageBoxW(window_,L"Unable to save favourites.json; your previous list is unchanged.",
-                    L"Synth2 Favourites",MB_OK|MB_ICONWARNING);return;
+                    L"Synth2+ Favourites",MB_OK|MB_ICONWARNING);return;
     }
     favourites_=std::move(revised);
     favouritesLookup_.RebuildFavourites(favourites_);
@@ -2613,7 +2613,7 @@ bool WindowsEditor::showLibraryMenu(float x,float y,int screenX,int screenY) {
         if(!pickFolder(L"Export bank: a folder holding its patches is created in the folder you choose",dir)) break;
         const int bank=bankNow();
         const std::string made=bank>=0 && hooks_.exportBank ? hooks_.exportBank(hooks_.ctx,bank,toUtf8(dir).c_str()) : "";
-        if(made.empty()) MessageBoxW(window_,L"Unable to export this bank.",L"Synth2",MB_ICONWARNING);
+        if(made.empty()) MessageBoxW(window_,L"Unable to export this bank.",L"Synth2+",MB_ICONWARNING);
         else {
             flash(L"bank exported as "+std::filesystem::path(toWide(made.c_str())).filename().wstring(),4000);
             revealInExplorer(made);
@@ -2632,7 +2632,7 @@ bool WindowsEditor::showLibraryMenu(float x,float y,int screenX,int screenY) {
         if(MessageBoxW(window_,detail.c_str(),L"Delete bank?",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)!=IDYES) break;
         bank=bankNow();
         if(bank<0 || !hooks_.deleteBank || !hooks_.deleteBank(hooks_.ctx,bank))
-            MessageBoxW(window_,L"Unable to delete this bank.",L"Synth2",MB_ICONWARNING);
+            MessageBoxW(window_,L"Unable to delete this bank.",L"Synth2+",MB_ICONWARNING);
         else {
             pruneFavourites(winfav::BankKey(std::filesystem::path(libraryRoot_),
                            std::filesystem::path(source),false));
@@ -2719,7 +2719,7 @@ void WindowsEditor::showAbout() {
     for(WORD value:{WORD(0),WORD(0),WORD(265),WORD(120)})words.push_back(value);
     words.push_back(0); // menu
     words.push_back(0); // window class
-    str(L"About Synth2");
+    str(L"About Synth2+");
     words.push_back(9); // default dialog font size in points
     str(L"Segoe UI");
     const auto item=[&](DWORD style,WORD x,WORD y,WORD w,WORD h,
@@ -2734,26 +2734,26 @@ void WindowsEditor::showAbout() {
         words.push_back(0); // no creation data
     };
     constexpr WORD kButtonClass=0x0080,kStaticClass=0x0082;
-    item(SS_LEFT,10,7,245,20,kAboutTitle,kStaticClass,L"Synth2 Virtual Analog");
+    item(SS_LEFT,10,7,245,20,kAboutTitle,kStaticClass,L"Synth2+ Virtual Analog");
     item(SS_LEFT,10,23,245,12,0xFFFF,kStaticClass,L"A Synth1 recreation");
     item(SS_LEFT,10,42,245,12,kAboutCredits,kStaticClass,L"Credits:");
     // Four credit lines with no extra paragraph spacing.
     item(SS_LEFT,10,55,245,12,0xFFFF,kStaticClass,L"Original Synth1: Daichi Laboratory");
     item(SS_LEFT,10,67,170,12,kAboutOxoLabel,kStaticClass,L"Synth1 recreated as Synth2:");
     item(SS_LEFT|SS_NOTIFY,180,67,50,12,kAboutOxoLink,kStaticClass,L"Oxo Music");
-    item(SS_LEFT,10,79,245,12,0xFFFF,kStaticClass,L"Synth2 - Windows version: sl23");
-    item(SS_LEFT,10,91,170,12,kAboutForkLabel,kStaticClass,L"Synth2 - Current fork:");
+    item(SS_LEFT,10,79,245,12,0xFFFF,kStaticClass,L"Synth2+ - Windows version: sl23");
+    item(SS_LEFT,10,91,170,12,kAboutForkLabel,kStaticClass,L"Synth2+ - Current fork:");
     item(SS_LEFT|SS_NOTIFY,180,91,50,12,kAboutForkLink,kStaticClass,L"sl23");
     item(BS_DEFPUSHBUTTON|WS_TABSTOP,205,103,50,14,IDOK,kButtonClass,L"Close");
     const HWND owner=window_ ? GetAncestor(window_,GA_ROOT) : nullptr;
     if(DialogBoxIndirectParamW(win::ModuleInstance(),
          reinterpret_cast<LPCDLGTEMPLATEW>(words.data()),owner,
          AboutDialogProc,reinterpret_cast<LPARAM>(&state))==-1) {
-        const std::wstring fallback=L"Synth2 Virtual Analog\nA Synth1 recreation\n\n"
+        const std::wstring fallback=L"Synth2+ Virtual Analog\nA Synth1 recreation\n\n"
             L"Credits:\nOriginal Synth1: Daichi Laboratory\n"
             L"Synth1 recreated as Synth2: Oxo Music\n"
-            L"Synth2 - Windows version: sl23\nSynth2 - Current fork: sl23";
-        MessageBoxW(window_,fallback.c_str(),L"About Synth2",MB_OK|MB_ICONINFORMATION);
+            L"Synth2+ - Windows version: sl23\nSynth2+ - Current fork: sl23";
+        MessageBoxW(window_,fallback.c_str(),L"About Synth2+",MB_OK|MB_ICONINFORMATION);
     }
 }
 void WindowsEditor::updateEditControl() {
@@ -2996,7 +2996,7 @@ void WindowsEditor::commitWrite() {
     int bank=selectedBank_;
     if(newUser && (!hooks_.newBank || (bank=hooks_.newBank(hooks_.ctx,s2::kUserBankName))<0)) {
         MessageBoxW(window_,L"Cannot create the User bank. Check the library folder is writable.",
-                    L"Synth2",MB_ICONWARNING);
+                    L"Synth2+",MB_ICONWARNING);
         return;
     }
     if(hooks_.writeLibraryPatch && hooks_.writeLibraryPatch(hooks_.ctx,bank,selectedSlot_,toUtf8(name).c_str())) {
@@ -3008,7 +3008,7 @@ void WindowsEditor::commitWrite() {
             wchar_t number[8];std::swprintf(number,8,L" %03d",slot+1);
             flash(where+toWide(banks_[size_t(bank)].name.c_str())+number);
         }
-    } else MessageBoxW(window_,L"Cannot write that preset. Check the library folder is writable.",L"Synth2",MB_ICONWARNING);
+    } else MessageBoxW(window_,L"Cannot write that preset. Check the library folder is writable.",L"Synth2+",MB_ICONWARNING);
 }
 
 // Keys (SynthModel.browserKey, fed by WM_KEYDOWN and IPlugView::onKeyDown):
@@ -3040,7 +3040,7 @@ bool WindowsEditor::keyDown(UINT key) {
         if(ctrl && key==L'S') {
             const auto result=saveLayout();
             if(result==LayoutSaveResult::Failed)
-                MessageBoxW(window_,L"Could not save layout.json.",L"Synth2 Layout",MB_OK|MB_ICONERROR);
+                MessageBoxW(window_,L"Could not save layout.json.",L"Synth2+ Layout",MB_OK|MB_ICONERROR);
             else if(result==LayoutSaveResult::Saved)flash(L"Layout saved",1500);
             return true;
         }
@@ -3179,7 +3179,7 @@ void WindowsEditor::browserClick(float x,float y,bool doubleClick) {
                 const int bank=hooks_.newBank(hooks_.ctx,toUtf8(name).c_str());
                 if(bank<0) {
                     MessageBoxW(window_,L"Cannot create that bank. Check the library folder is writable.",
-                                L"Synth2",MB_ICONWARNING);
+                                L"Synth2+",MB_ICONWARNING);
                     return;
                 }
                 if(hooks_.libraryRevision) knownRevision_=hooks_.libraryRevision(hooks_.ctx);
@@ -3696,7 +3696,7 @@ void WindowsEditor::showImportDialog(int screenX,int screenY) {
     const std::string added=imported ? imported : "";
     if(added.empty())
         MessageBoxW(window_,L"No new preset bank was imported. The files may already exist or may not contain valid .sy1 presets.",
-                    L"Synth2",MB_ICONINFORMATION);
+                    L"Synth2+",MB_ICONINFORMATION);
     refreshBanks();
     if(!added.empty())
         flash(L"imported "+std::to_wstring(std::count(added.begin(),added.end(),'\n')+(added.back()=='\n'?0:1))+L" item(s)");
@@ -3717,12 +3717,12 @@ void WindowsEditor::showFileDialog(bool save) {
     const std::string path=toUtf8(filename);
     if(save) {
         if(hooks_.savePatchFile && !hooks_.savePatchFile(hooks_.ctx,path.c_str()))
-            MessageBoxW(window_,L"Unable to save this patch.",L"Synth2",MB_ICONWARNING);
+            MessageBoxW(window_,L"Unable to save this patch.",L"Synth2+",MB_ICONWARNING);
     } else {
         if(hooks_.loadPatchFile && hooks_.loadPatchFile(hooks_.ctx,path.c_str())) {
             knownSerial_=-1;
             refreshBanks();
-        } else MessageBoxW(window_,L"Unable to load this .sy1 patch.",L"Synth2",MB_ICONWARNING);
+        } else MessageBoxW(window_,L"Unable to load this .sy1 patch.",L"Synth2+",MB_ICONWARNING);
     }
 }
 
@@ -3808,7 +3808,7 @@ void WindowsEditor::saveDefaultWidth() {
     // Store the displayed size for FUTURE instances only. Ordinary resize
     // requests never write settings.json; do not change other instances.
     if(!winzoom::SaveDefaultWidth(storage::Root(),rect.getWidth()))
-        MessageBoxW(window_,L"Unable to save the default zoom size.",L"Synth2",MB_ICONWARNING);
+        MessageBoxW(window_,L"Unable to save the default zoom size.",L"Synth2+",MB_ICONWARNING);
 }
 void WindowsEditor::requestWidth(int width,bool remember) {
     if(remember) restoreZoomPending_=false;
@@ -3863,7 +3863,7 @@ void WindowsEditor::openUserManual() {
         if (MessageBoxW(window_,
             L"Synth2_Manual.pdf was not found in the plugin or Synth2_Data folders.\n\n"
             L"Would you like to browse for the PDF now?",
-            L"Synth2 User Manual",MB_YESNO|MB_ICONQUESTION) != IDYES) return;
+            L"Synth2+ User Manual",MB_YESNO|MB_ICONQUESTION) != IDYES) return;
         wchar_t filename[4096] = L"Synth2_Manual.pdf";
         OPENFILENAMEW dialog{};
         dialog.lStructSize = sizeof(dialog);
@@ -3923,11 +3923,11 @@ void WindowsEditor::openUserManual() {
         // Distinguish a FOUND PDF that Windows cannot launch from a missing
         // file. Include the exact candidate so users can open it manually.
         const std::wstring message =
-            L"Synth2 found the PDF, but Windows could not open it.\n\n"
+            L"Synth2+ found the PDF, but Windows could not open it.\n\n"
             L"File: " + manual.wstring() +
             L"\n\nShell error code: " + std::to_wstring(result) +
             L"\n\nTry double-clicking this PDF in File Explorer or choose a default PDF app.";
-        MessageBoxW(window_,message.c_str(),L"Synth2 User Manual",MB_OK|MB_ICONERROR);
+        MessageBoxW(window_,message.c_str(),L"Synth2+ User Manual",MB_OK|MB_ICONERROR);
     }
 }
 
@@ -3978,14 +3978,14 @@ void WindowsEditor::showMainMenu(int x,int y) {
             const auto result=saveLayout();
             if(result==LayoutSaveResult::Failed)
                 MessageBoxW(window_,L"Could not save layout.json. Check folder permissions and any existing file.",
-                            L"Synth2 Layout",MB_OK|MB_ICONERROR);
+                            L"Synth2+ Layout",MB_OK|MB_ICONERROR);
             else if(result==LayoutSaveResult::Saved)flash(L"Layout saved",1500);
             break;
         }
         case 20:
             if(MessageBoxW(window_,L"Reset all section, control and separator positions to the built-in layout?\n"
                             L"The saved layout file will not be changed until Save layout.",
-                            L"Synth2 Layout",MB_YESNO|MB_ICONQUESTION)==IDYES)resetLayout();
+                            L"Synth2+ Layout",MB_YESNO|MB_ICONQUESTION)==IDYES)resetLayout();
             break;
         case 21: undoLayout();break;
         case 22: redoLayout();break;

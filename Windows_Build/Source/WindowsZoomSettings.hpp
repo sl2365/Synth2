@@ -36,6 +36,12 @@ inline bool SaveWidth(const fs::path& root, int width, int minimum, int maximum)
     if (width < minimum || width > maximum) return false;
     return settings::Save(root, kKey, std::to_string(width));
 }
+// Populate the two existing defaults on a fresh Windows installation only.
+// The program-change key is supplied by storage::kProgramChangeKey.
+inline bool EnsureDefaultSettings(const fs::path& root, std::string_view programChangeKey) {
+    return settings::EnsureFile(root, "{\n  \"" + std::string(programChangeKey) + "\": false,\n  \"" +
+        std::string(kKey) + "\": " + std::to_string(kDefaultWidth) + "\n}\n");
+}
 inline int LoadDefaultWidth(const fs::path& root) {
     return LoadWidth(root, kDefaultWidth, kMinWidth, kMaxWidth);
 }

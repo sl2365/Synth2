@@ -265,11 +265,14 @@ VERSION: MARKETING_VERSION / CURRENT_PROJECT_VERSION in `Identity.xcconfig`
   C++ workload + components "C++ Clang Compiler for Windows" and "MSBuild
   support for LLVM (clang-cl) toolset"; CMake from `%CMAKE%`, PATH or VS's
   own; generator = CMake's default or `CMAKE_GENERATOR`) →
-  `Windows_Build\build\VST3\Release\OxoSynth2.vst3` + storage tests,
-  installs nothing. Compiler = CLANG-CL (VS's ClangCL toolset), THE
+  `dist\Synth2+.vst3` after storage tests pass; build cache, working bundle,
+  logs and test binaries in `build\clang-cl`. Both root output directories
+  are gitignored. Installs nothing; do not write generated build files into
+  `Windows_Build` (source only). Compiler = CLANG-CL (VS's ClangCL toolset), THE
   RELEASE'S, so dev and release builds match (2026-11-11; it was MSVC by
   default, clang-cl opt-in). `--msvc` = MSVC into
-  `Windows_Build\build-msvc` (no clang components; compare the code). A
+  `build\msvc` (no clang components; compare the code; publishes to the same
+  `dist\Synth2+.vst3`). A
   build dir whose cache holds the other toolset is reconfigured with
   CMake `--fresh` (an old MSVC `build`); `--bench`
   = also build and run `tools/bench` (CMake target `synth2_bench`, the
@@ -295,8 +298,9 @@ VERSION: MARKETING_VERSION / CURRENT_PROJECT_VERSION in `Identity.xcconfig`
   `tools/win_installer/README.pdf` (SmartScreen walkthrough) + the raw
   bundle). Built with CLANG-CL (`-T ClangCL`, the engine's CPU above;
   `--msvc` = MSVC, not for a release). Own build dir
-  `Windows_Build\build-dist-clang` (`--msvc`: `build-dist`; every
-  `Windows_Build/build-*` is gitignored), STATIC CRT (/MT, no
+  `build\installer-clang-cl` (`--msvc`: `build\installer-msvc`), including
+  staging, temporary packaging files and validator log. Final installer and
+  ZIP only under `dist\win`. STATIC CRT (/MT, no
   VC++ redist; checked with dumpbin). Validator runs on the staged bundle
   in PORTABLE mode (temporary `stage\Synth2_Data`), so the dev's library
   stays out. Installer `tools/win_installer/synth2.iss`: elevated, fixed

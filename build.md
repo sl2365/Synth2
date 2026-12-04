@@ -83,20 +83,24 @@ Clang Compiler for Windows" and "MSBuild support for LLVM (clang-cl) toolset".
 
 Note: the build uses clang-cl, which produces faster code than MSVC for this project.
 
-```bat
-build_windows.bat   # builds Windows_Build\build\VST3\Release\Synth2.vst3 (does not install it)
-```
+Double-click `build_windows.bat` in the project root. After `[PASS]`,
+the finished bundle is `dist/Synth2+.vst3` (not installed).
 
-To test the plugin, close the DAW and copy the bundle into the system VST3
-folder from a Command Prompt **run as administrator** (it starts in
-`System32`, hence the `cd`; the `rmdir` removes the previous copy so no stale
-file stays in the bundle):
+- `Windows_Build/` remains the CMake project and Windows source folder.
+- `build/clang-cl/` holds the default build cache, intermediate files,
+  working VST3 bundle, test executables and `build.log`.
+- `build/msvc/` holds the optional `--msvc` build.
+- `dist/` holds the finished plugin and distribution files. Both `build/`
+  and `dist/` are ignored by Git.
 
-```bat
-cd /d C:\path\to\oxo_synth2
-if exist "%CommonProgramFiles%\VST3\Synth2.vst3" rmdir /S /Q "%CommonProgramFiles%\VST3\Synth2.vst3"
-xcopy Windows_Build\build\VST3\Release\Synth2.vst3 "%CommonProgramFiles%\VST3\Synth2.vst3\" /E /I /Y
-```
+To install, close the DAW and copy the complete `dist/Synth2+.vst3` bundle
+into `C:\Program Files\Common Files\VST3` using Explorer. Back up any
+portable `Synth2_Data` inside an existing bundle before replacing it.
+
+For a clean rebuild, delete the project-root `build/` folder (or the
+relevant compiler subfolder). Do not delete `Windows_Build/`.
+Old `Windows_Build/build*` caches may be removed manually once any
+portable data has been backed up and the new build has been verified.
 
 #### Where the Windows version keeps your files
 
@@ -119,7 +123,7 @@ name is the same in portable and non-portable configurations.
 locations (no installation or registry changes required):
 
 1. **Beside the loaded VST3 binary:**
-   `Synth2.vst3\Contents\x86_64-win\Synth2_Data\` (inside the VST3 bundle).
+   `Synth2+.vst3\Contents\x86_64-win\Synth2_Data\` (inside the VST3 bundle).
 2. **Beside the outer VST3 bundle:**
    `<VST3 installation directory>\Synth2_Data\`.
 
@@ -170,10 +174,12 @@ Needs, on top of the build requirements,
 (`winget install JRSoftware.InnoSetup`).
 
 ```bat
-tools\prepare_win_installer.bat   # dist\win\OxoSynth2-<version>-<build>-Windows-x64.exe + .zip
+tools\prepare_win_installer.bat   # dist\win\Synth2+-<version>-<build>-Windows-x64.exe + .zip
 ```
 
-Builds the release with clang-cl (static runtime: no VC++ redistributable
+Uses `build/installer-clang-cl/` (or `build/installer-msvc/` with `--msvc`)
+for the build, staging files and logs, and `dist/win/` for the installer
+and ZIP. Builds the release with clang-cl (static runtime: no VC++ redistributable
 needed), validates it, and packs the installer (puts the plugin in
 `C:\Program Files\Common Files\VST3`) and the `.zip` (installer, `README.pdf`,
 raw bundle). Authenticode signing is optional (`OXO_WIN_SIGN_SHA1` or
