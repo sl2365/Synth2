@@ -10,7 +10,7 @@
 
 </div>
 
-<p align="center"><img src="docs/images/synth2_preview.jpg" width="650" alt="The Synth2+ panel"></p>
+<p align="center"><img src="docs/images/synth2_preview.jpg" alt="The Synth2+ panel"></p>
 
 ### IMPORTANT:
 **Synth2+** is a Windows x64 VST3 fork of Chab's Synth2, developed by sl23 (Dead Channel Audio). It retains compatibility with Synth1 presets and the original synthesis architecture, while expanding the interface, preset browser, theme customisation and portable-data features. It adds a resonant Notch filter and reduces clicking when a square LFO modulates amplitude.
