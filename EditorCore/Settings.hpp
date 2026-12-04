@@ -95,6 +95,67 @@ inline std::optional<std::string> Load(const fs::path &root, std::string_view ke
     return json.substr(field.begin, field.end - field.begin);
 }
 
+// Commit a complete settings file. Initialization must never replace a file
+// created by another instance while the temporary file was being written.
+inline bool WriteFile(const fs::path &target, const std::string &json, bool replaceExisting) {
+    std::error_code ec;
+    fs::create_directories(target.parent_path(), ec);
+    if (ec) return false;
+    fs::path temp = target;
+#ifdef _WIN32
+    temp += L".tmp." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(GetCurrentThreadId());
+#else
+    temp += ".tmp";
+#endif
+    {
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+        if (!out) return false;
+        out.write(json.data(), static_cast<std::streamsize>(json.size()));
+        out.close();
+        if (!out) {
+            fs::remove(temp, ec);
+            return false;
+        }
+    }
+#ifdef _WIN32
+    const DWORD flags = MOVEFILE_WRITE_THROUGH | (replaceExisting ? MOVEFILE_REPLACE_EXISTING : 0);
+    if (!MoveFileExW(temp.c_str(), target.c_str(), flags)) {
+        fs::remove(temp, ec);
+        return false;
+    }
+#else
+    if (replaceExisting) {
+        fs::rename(temp, target, ec);
+        if (ec) {
+            fs::remove(temp, ec);
+            return false;
+        }
+    } else {
+        // Publish without replacing a concurrently created file. The temporary
+        // file is in the same directory, so the link is on the same filesystem.
+        fs::create_hard_link(temp, target, ec);
+        const bool linked = !ec;
+        fs::remove(temp, ec);
+        if (!linked) return false;
+    }
+#endif
+    return true;
+}
+
+// First-run creation only. Existing files (even unreadable or older ones)
+// are never rewritten or supplemented by initialization.
+inline bool EnsureFile(const fs::path &root, const std::string &defaults) {
+    if (root.empty() || defaults.empty()) return false;
+    const fs::path target = root / kFileName;
+    std::error_code ec;
+    const bool existing = fs::exists(target, ec);
+    if (ec) return false;
+    if (existing) return fs::is_regular_file(target, ec) && !ec;
+    if (WriteFile(target, defaults, false)) return true;
+    // Another instance may have won the race to create it.
+    return fs::is_regular_file(target, ec) && !ec;
+}
+
 // `token` = the JSON value as written ("700", "true").
 inline bool Save(const fs::path &root, std::string_view key, const std::string &token) {
     if (root.empty() || token.empty()) return false;
@@ -121,37 +182,7 @@ inline bool Save(const fs::path &root, std::string_view key, const std::string &
             else json.insert(lastValue + 1, ",\n" + entry);
         }
     }
-    fs::create_directories(root, ec);
-    if (ec) return false;
-    fs::path temp = target;
-#ifdef _WIN32
-    temp += L".tmp." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(GetCurrentThreadId());
-#else
-    temp += ".tmp";
-#endif
-    {
-        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-        if (!out) return false;
-        out.write(json.data(), static_cast<std::streamsize>(json.size()));
-        out.flush();
-        if (!out) {
-            fs::remove(temp, ec);
-            return false;
-        }
-    }
-#ifdef _WIN32
-    if (!MoveFileExW(temp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        fs::remove(temp, ec);
-        return false;
-    }
-#else
-    fs::rename(temp, target, ec);
-    if (ec) {
-        fs::remove(temp, ec);
-        return false;
-    }
-#endif
-    return true;
+    return WriteFile(target, json, true);
 }
 
 inline bool LoadBool(const fs::path &root, std::string_view key, bool fallback) {
